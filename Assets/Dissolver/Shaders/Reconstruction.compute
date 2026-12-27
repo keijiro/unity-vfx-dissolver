@@ -1,0 +1,244 @@
+// Turns one frame with its matte and depth map into a surface map: a front shell from the
+// depth, a back shell from the silhouette, and the scene behind with the subject removed.
+
+#pragma kernel MeasureMatte
+#pragma kernel BuildHistogram
+#pragma kernel FindReference
+#pragma kernel SplitLayers
+#pragma kernel PullHoles
+#pragma kernel PushHoles
+#pragma kernel InitThickness
+#pragma kernel RelaxThickness
+#pragma kernel ComposeSurface
+
+#include "Common.hlsl"
+
+#define HISTOGRAM_BINS 1024
+
+SamplerState sampler_linear_clamp;
+
+Texture2D<float4> _FrameTex;
+Texture2D<float> _DepthTex;
+float2 _OutputSize;
+
+// Matte statistics
+
+RWStructuredBuffer<uint> _Measurement;
+
+// Count and first and second moments of the matte. The caller clears the buffer. At
+// 160 x 90 the sums of squares stay below 32 bits even with every pixel set.
+[numthreads(8, 8, 1)]
+void MeasureMatte(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_OutputSize)) return;
+    float2 uv = (id.xy + 0.5) / _OutputSize;
+    if (_FrameTex.SampleLevel(sampler_linear_clamp, uv, 0).a < 0.5) return;
+    InterlockedAdd(_Measurement[0], 1);
+    InterlockedAdd(_Measurement[1], id.x);
+    InterlockedAdd(_Measurement[2], id.y);
+    InterlockedAdd(_Measurement[3], id.x * id.x);
+    InterlockedAdd(_Measurement[4], id.y * id.y);
+}
+
+// Reference depth
+
+RWStructuredBuffer<uint> _Histogram;
+RWStructuredBuffer<float> _ReferenceOut;
+StructuredBuffer<float> _Reference;
+
+float MinMatte(float2 uv, float2 radius)
+{
+    float a = 1;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            a = min(a, _FrameTex.SampleLevel(sampler_linear_clamp, uv + radius * float2(x, y), 0).a);
+    return a;
+}
+
+float MaxMatte(float2 uv, float2 radius)
+{
+    float a = 0;
+    for (int y = -2; y <= 2; y++)
+        for (int x = -2; x <= 2; x++)
+            a = max(a, _FrameTex.SampleLevel(sampler_linear_clamp, uv + radius * 0.5 * float2(x, y), 0).a);
+    return a;
+}
+
+[numthreads(8, 8, 1)]
+void BuildHistogram(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= (uint2)_OutputSize)) return;
+    float2 uv = (id.xy + 0.5) / _OutputSize;
+    if (_FrameTex.SampleLevel(sampler_linear_clamp, uv, 0).a < 0.9) return;
+    float d = _DepthTex.SampleLevel(sampler_linear_clamp, uv, 0);
+    InterlockedAdd(_Histogram[(uint)(saturate(d) * (HISTOGRAM_BINS - 1))], 1);
+}
+
+// The median survives a hand held out to the camera or a bit of floor in the matte, both
+// of which drag the mean. This also clears the histogram for the next frame.
+[numthreads(1, 1, 1)]
+void FindReference(uint3 id : SV_DispatchThreadID)
+{
+    uint i, total = 0;
+    for (i = 0; i < HISTOGRAM_BINS; i++) total += _Histogram[i];
+
+    uint sum = 0, median = 0;
+    for (i = 0; i < HISTOGRAM_BINS; i++)
+    {
+        sum += _Histogram[i];
+        if (sum * 2 < total) median = i + 1;
+    }
+    for (i = 0; i < HISTOGRAM_BINS; i++) _Histogram[i] = 0;
+
+    _ReferenceOut[0] = max((median + 0.5) / HISTOGRAM_BINS, 0.02);
+}
+
+// Layer separation and hole filling
+
+RWTexture2D<float4> _SubjectOut;
+RWTexture2D<float4> _SceneOut;
+RWTexture2D<float4> _SceneColorOut;
+
+// Splits the frame into premultiplied layers with a validity weight in w. Depth Anything
+// blends the subject into the scene over a few pixels around the silhouette, and the
+// matte has soft edges, so both layers give up a margin there and get it back from the
+// hole filling. Otherwise the outline of the subject would trail off into the distance.
+[numthreads(8, 8, 1)]
+void SplitLayers(uint3 id : SV_DispatchThreadID)
+{
+    float2 uv = (id.xy + 0.5) / _OutputSize;
+    float2 margin = 3 / _OutputSize;
+    float subject = smoothstep(0.7, 0.95, MinMatte(uv, margin));
+    float scene = 1 - smoothstep(0.02, 0.1, MaxMatte(uv, margin * 2));
+    float depth = _DepthTex.SampleLevel(sampler_linear_clamp, uv, 0);
+    float3 color = _FrameTex.SampleLevel(sampler_linear_clamp, uv, 0).rgb;
+    _SubjectOut[id.xy] = float4(depth, 0, 0, 1) * subject;
+    _SceneOut[id.xy] = float4(depth, 0, 0, 1) * scene;
+    _SceneColorOut[id.xy] = float4(color, 1) * scene;
+}
+
+Texture2D<float4> _LayerTex;
+Texture2D<float4> _CoarseTex;
+RWTexture2D<float4> _LayerOut;
+uint2 _LayerSize;
+
+// Push-pull interpolation (Gortler et al., 1996). The weight saturates at one, so a
+// coarse texel counts as filled as soon as its children add up to one full texel.
+[numthreads(8, 8, 1)]
+void PullHoles(uint3 id : SV_DispatchThreadID)
+{
+    float4 sum = 0;
+    for (uint i = 0; i < 4; i++)
+    {
+        uint2 p = id.xy * 2 + uint2(i & 1, i >> 1);
+        if (all(p < _LayerSize)) sum += _LayerTex[p];
+    }
+    _LayerOut[id.xy] = sum / max(sum.w, 1);
+}
+
+[numthreads(8, 8, 1)]
+void PushHoles(uint3 id : SV_DispatchThreadID)
+{
+    float4 fine = _LayerTex[id.xy];
+    float2 uv = (id.xy + 0.5) / _OutputSize;
+    float4 coarse = _CoarseTex.SampleLevel(sampler_linear_clamp, uv, 0);
+    _LayerOut[id.xy] = fine + coarse * (1 - fine.w) / max(coarse.w, 1e-4);
+}
+
+// Thickness
+
+Texture2D<float2> _ThicknessTex;
+RWTexture2D<float2> _ThicknessOut;
+uint2 _ThicknessSize;
+
+// 32-bit float textures can't be filtered on every iOS GPU.
+float2 LoadThickness(float2 uv)
+{
+    float2 p = max(uv * _ThicknessSize - 0.5, 0);
+    uint2 i0 = (uint2)p;
+    uint2 i1 = min(i0 + 1, _ThicknessSize - 1);
+    float2 f = p - i0;
+    return lerp(lerp(_ThicknessTex[i0], _ThicknessTex[uint2(i1.x, i0.y)], f.x),
+                lerp(_ThicknessTex[uint2(i0.x, i1.y)], _ThicknessTex[i1], f.x), f.y);
+}
+
+// A single camera never sees the back, so it's inflated from the silhouette by solving
+// the Poisson equation laplacian(h) = -2 with h = 0 on the outline. For a straight limb
+// of radius r this gives h = r^2 - x^2, whose square root is a circular cross-section,
+// and it stays smooth where limbs and torso merge.
+//
+// Relaxation spreads information by one texel per step. Going from a coarse grid to a
+// fine one lets a close-up torso converge in a few dozen steps instead of thousands.
+[numthreads(8, 8, 1)]
+void InitThickness(uint3 id : SV_DispatchThreadID)
+{
+    float2 uv = (id.xy + 0.5) / _OutputSize;
+    float matte = 0;
+    for (uint i = 0; i < 16; i++)
+    {
+        float2 offset = (float2(i & 3, i >> 2) - 1.5) / 4;
+        matte += _FrameTex.SampleLevel(sampler_linear_clamp, uv + offset / _OutputSize, 0).a / 16;
+    }
+    _ThicknessOut[id.xy] = float2(LoadThickness(uv).x, matte);
+}
+
+[numthreads(8, 8, 1)]
+void RelaxThickness(uint3 id : SV_DispatchThreadID)
+{
+    // Clamping makes the frame border a mirror. A body cut off by the bottom of the frame
+    // keeps its full thickness there instead of closing up.
+    int2 p = id.xy, last = (int2)_OutputSize - 1;
+    float sum = _ThicknessTex[max(p - int2(1, 0), 0)].x +
+                _ThicknessTex[min(p + int2(1, 0), last)].x +
+                _ThicknessTex[max(p - int2(0, 1), 0)].x +
+                _ThicknessTex[min(p + int2(0, 1), last)].x;
+    float matte = _ThicknessTex[p].y;
+    float texel = 2 / _OutputSize.y;
+    _ThicknessOut[p] = float2(matte > 0.5 ? (sum + 2 * texel * texel) / 4 : 0, matte);
+}
+
+// Composition
+
+Texture2D<float4> _SubjectTex;
+Texture2D<float4> _SceneTex;
+Texture2D<float4> _SceneColorTex;
+Texture2D<float4> _SceneWeightTex;
+RWTexture2D<float4> _SurfaceOut;
+RWTexture2D<float4> _BackdropOut;
+float _Relief;
+float _Roundness;
+
+// The model outputs relative inverse depth, so z is proportional to its reciprocal, and
+// placing the median of the subject on the plane z = 0 settles the scale.
+float DepthToOffset(float depth)
+{
+    float ratio = _Reference[0] / max(depth, 0.01);
+    return (clamp(ratio, 0.4, 4) - 1) * _CaptureDistance;
+}
+
+[numthreads(8, 8, 1)]
+void ComposeSurface(uint3 id : SV_DispatchThreadID)
+{
+    float2 uv = (id.xy + 0.5) / _OutputSize;
+
+    // A small blur hides the grid of the depth model, which raking light reveals.
+    float depth = 0, total = 0;
+    for (int y = -2; y <= 2; y++)
+    {
+        for (int x = -2; x <= 2; x++)
+        {
+            float w = exp(-0.4 * (x * x + y * y));
+            depth += w * _SubjectTex.SampleLevel(sampler_linear_clamp, uv + float2(x, y) / _OutputSize, 0).x;
+            total += w;
+        }
+    }
+
+    // The soft limit keeps a mistaken depth value from shooting a spike out of the body.
+    float limit = _Subject.w * 0.6;
+    float front = limit * tanh(DepthToOffset(depth / total) * _Relief / limit);
+    float back = front + 2 * sqrt(LoadThickness(uv).x) * _Roundness;
+    float scene = DepthToOffset(_SceneTex[id.xy].x);
+
+    _SurfaceOut[id.xy] = float4(front, back, scene, 0);
+    _BackdropOut[id.xy] = float4(_SceneColorTex[id.xy].rgb, _SceneWeightTex[id.xy].w);
+}

@@ -1,0 +1,17 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements">
+    <ui:Style src="Main.uss" />
+    <ui:VisualElement name="root" class="screen">
+        <ui:VisualElement class="controls">
+            <ui:VisualElement class="source-control">
+                <ui:DropdownField name="sourceDropdown" class="select-dropdown" />
+                <ui:Label text="▾" picking-mode="Ignore" class="select-icon" />
+            </ui:VisualElement>
+            <ui:VisualElement class="length-control">
+                <ui:DropdownField name="lengthDropdown" class="select-dropdown" />
+                <ui:Label text="▾" picking-mode="Ignore" class="select-icon" />
+            </ui:VisualElement>
+            <ui:SliderInt name="bpmSlider" label="BPM" low-value="60" high-value="200" show-input-field="true" class="bpm-slider" />
+            <ui:Button name="triggerButton" text="Dissolve (Space)" class="trigger-button" />
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

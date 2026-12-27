@@ -1,0 +1,180 @@
+// Cuts the reconstructed surface into ribbons and carries them away.
+
+#pragma kernel CollectSeeds
+#pragma kernel SpawnRibbons
+#pragma kernel AdvectRibbons
+
+#include "Common.hlsl"
+#include "Ribbon.hlsl"
+
+SamplerState sampler_linear_clamp;
+
+Texture2D<float4> _FrameTex;
+Texture2D<float4> _SurfaceTex;
+
+RWStructuredBuffer<uint> _SeedCounter;
+RWStructuredBuffer<float2> _Seeds;
+RWStructuredBuffer<RibbonNode> _RibbonNodes;
+
+uint2 _SeedGrid;
+uint _RibbonCount;
+float2 _RibbonShape; // Length and half width relative to the subject size
+float3 _Wind;
+float _Turbulence;
+float _StepPhase;
+float _StepLength;
+
+// Distance between neighboring nodes while the ribbon lies on the surface. Squaring makes
+// a few long streamers among many short pieces.
+float GetRibbonStride(uint ribbon)
+{
+    float h = Hash4(uint4(ribbon, asuint(_Sweep.w), 0, 6)).x;
+    return _Subject.w * _RibbonShape.x * lerp(0.4, 1.8, h * h) / (RIBBON_NODE_COUNT - 1);
+}
+
+float SampleMatte(float2 uv)
+{
+    return _FrameTex.SampleLevel(sampler_linear_clamp, uv, 0).a;
+}
+
+// Lists the grid cells on the subject. Picking seeds from this list spends every ribbon
+// on the subject, however small it is in the frame.
+[numthreads(8, 8, 1)]
+void CollectSeeds(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _SeedGrid)) return;
+    float2 jitter = Hash4(uint4(id.xy, asuint(_Sweep.w), 1)).xy;
+    float2 uv = (id.xy + jitter) / _SeedGrid;
+    if (SampleMatte(uv) < 0.6) return;
+    uint index;
+    InterlockedAdd(_SeedCounter[0], 1, index);
+    _Seeds[index] = uv;
+}
+
+// Direction of the fibers of the surface. The contours of the thickness run along limbs
+// and outlines, so ribbons drape over the body rather than cut across it. The contours
+// circulate around each limb, so they get flipped to agree with a noise-swayed vertical
+// field, which also takes over where the thickness is flat.
+float2 SurfaceGrain(float2 uv)
+{
+    float2 d = float2(1.0 / 128, 1.0 / 72);
+    float4 l = _SurfaceTex.SampleLevel(sampler_linear_clamp, uv - float2(d.x, 0), 0);
+    float4 r = _SurfaceTex.SampleLevel(sampler_linear_clamp, uv + float2(d.x, 0), 0);
+    float4 b = _SurfaceTex.SampleLevel(sampler_linear_clamp, uv - float2(0, d.y), 0);
+    float4 t = _SurfaceTex.SampleLevel(sampler_linear_clamp, uv + float2(0, d.y), 0);
+    float2 slope = float2((r.y - r.x) - (l.y - l.x), (t.y - t.x) - (b.y - b.x)) * 16;
+
+    float2 p = FrameToWorld(uv, 0).xy / _Subject.w;
+    float angle = SimplexNoiseGrad(float3(p * 1.7, _Sweep.w + 7)).w * 1.3;
+    float2 sway = float2(sin(angle), cos(angle));
+
+    float2 contour = float2(-slope.y, slope.x);
+    contour *= dot(contour, sway) < 0 ? -1 : 1;
+    return normalize(sway * 0.5 + contour / max(length(contour), 1));
+}
+
+[numthreads(16, 1, 1)]
+void SpawnRibbons(uint3 id : SV_DispatchThreadID)
+{
+    uint ribbon = id.x;
+    if (ribbon >= _RibbonCount) return;
+
+    float4 h1 = Hash4(uint4(ribbon, asuint(_Sweep.w), 0, 2));
+    float4 h2 = Hash4(uint4(ribbon, asuint(_Sweep.w), 0, 3));
+
+    uint seedCount = max(_SeedCounter[0], 1);
+    float2 seed = _Seeds[min((uint)((ribbon + h1.x) / _RibbonCount * seedCount), seedCount - 1)];
+
+    // The front carries the picture, so it gets the larger share.
+    bool back = h1.y < 0.35;
+    float direction = h1.z < 0.5 ? -1 : 1;
+    float size = _Subject.w;
+
+    // Mostly fine ribbons with a few broad petals among them
+    float stride = GetRibbonStride(ribbon);
+    float width = size * _RibbonShape.y * lerp(0.4, 2.2, h2.x * h2.x * h2.x);
+
+    // The seed becomes the middle of the ribbon.
+    float2 uv = seed;
+    uint i;
+    for (i = 0; i < RIBBON_NODE_COUNT / 2; i++)
+        uv -= SurfaceGrain(uv) * direction * stride * WorldToFrame;
+
+    // Every node keeps its place on the surface until its release. The delay grows along
+    // the ribbon, so it peels off from one end while the other still holds on.
+    float release = ReleasePhase(seed);
+    float lag = lerp(0.05, 0.14, h2.y);
+
+    for (i = 0; i < RIBBON_NODE_COUNT; i++)
+    {
+        float2 grain = SurfaceGrain(uv) * direction;
+        float4 surface = _SurfaceTex.SampleLevel(sampler_linear_clamp, uv, 0);
+
+        // The ribbon narrows to nothing where it leaves the silhouette, which splits a
+        // ribbon that crosses the gap between an arm and the torso.
+        float inside = smoothstep(0.4, 0.7, SampleMatte(uv));
+        inside *= all(uv > 0) && all(uv < 1);
+
+        float2 ahead = uv + grain * WorldToFrame * 0.01;
+        float4 surfaceAhead = _SurfaceTex.SampleLevel(sampler_linear_clamp, ahead, 0);
+
+        RibbonNode node;
+        node.position = FrameToWorld(uv, back ? surface.y : surface.x);
+        float3 tangent = FrameToWorld(ahead, back ? surfaceAhead.y : surfaceAhead.x) - node.position;
+        node.side = normalize(cross(tangent, SurfaceNormal(_SurfaceTex, sampler_linear_clamp, uv, back)));
+        node.width = width * inside;
+        node.release = release + lag * i / (RIBBON_NODE_COUNT - 1);
+        node.uv = uv;
+
+        // The same direction as the side vector, but in the frame
+        node.sideUV = float2(-grain.y, grain.x) * (back ? -1 : 1) * WorldToFrame;
+
+        _RibbonNodes[ribbon * RIBBON_NODE_COUNT + i] = node;
+        uv += grain * stride * WorldToFrame;
+    }
+}
+
+// Moves each ribbon as a rope behind its first node. Letting every node drift on its own
+// tears the ribbons into straight splinters, because the flow separates neighbors
+// exponentially. On a rope the nodes retrace the path of the head, so the shape of the
+// ribbon is the shape of the flow. The chain has to be walked in order, which is why a
+// thread handles a whole ribbon.
+[numthreads(16, 1, 1)]
+void AdvectRibbons(uint3 id : SV_DispatchThreadID)
+{
+    uint ribbon = id.x;
+    if (ribbon >= _RibbonCount) return;
+
+    uint first = ribbon * RIBBON_NODE_COUNT;
+    float age = _StepPhase - _RibbonNodes[first].release;
+    if (age <= 0) return;
+
+    float4 h = Hash4(uint4(ribbon, asuint(_Sweep.w), 0, 4));
+
+    // Neighbors see almost the same field and flow together in locks. The slight shift
+    // is enough to fan them out.
+    float3 shift = (h.xyz - 0.5) * 0.2 - normalize(_Wind) * _StepPhase * 1.2;
+    float3 wind = _Wind * lerp(0.6, 1.4, h.w);
+
+    // The ribbons grow longer as they fly.
+    float reach = GetRibbonStride(ribbon) * (1 + 1.2 * smoothstep(0, 0.35, age));
+
+    float3 leader = 0;
+    for (uint i = 0; i < RIBBON_NODE_COUNT; i++)
+    {
+        RibbonNode node = _RibbonNodes[first + i];
+
+        float3 q = (node.position - _Subject.xyz) / _Subject.w + shift;
+        float3 flow = CurlNoise(q * 0.8 + _Sweep.w) + CurlNoise(q * 1.9 - _Sweep.w) * 0.4;
+        float ramp = smoothstep(0, 0.2, _StepPhase - node.release);
+        node.position += (wind + flow * _Turbulence) * _Subject.w * ramp * _StepLength;
+
+        // A node that hasn't come loose yet still gives way to the pull of the rope,
+        // which peels the ribbon off the body.
+        float3 d = node.position - leader;
+        if (i > 0) node.position = leader + d * min(1, reach / max(length(d), 1e-5));
+
+        _RibbonNodes[first + i].position = node.position;
+        leader = node.position;
+    }
+}
