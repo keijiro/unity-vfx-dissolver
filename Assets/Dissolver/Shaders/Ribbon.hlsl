@@ -18,12 +18,6 @@ struct RibbonNode
     float2 sideUV;  // Frame UV displacement per unit of width
 };
 
-float3 _RibbonLife; // Shortest and longest life (xy), phase that ends every life (z)
-
-// Box that the shadow map and the occlusion volume cover
-float3 _ShadeOrigin;
-float3 _ShadeExtent;
-
 // The simulation only provides the large curves. These functions add the rest of the
 // shape. They are here because the occlusion has to come from the ribbons as drawn.
 
@@ -47,18 +41,15 @@ float3 GetNodePosition(RibbonNode node, int index, float4 random)
     return node.position + float3(0.3, 0.9, -0.3) * wave * amplitude;
 }
 
-// Half width: petal outline, then a taper to nothing at the end of its life. Shrinking
-// instead of fading keeps the ribbons opaque, which needs no sorting. The release is that
-// of the first node, because a ribbon ages as a whole.
+// Half width: petal outline, then a taper to nothing at the end of its life. The release is
+// that of the first node, because a ribbon ages as a whole.
 //
 // A ribbon that hasn't come loose yet has its full width here. It lies on the surface of
 // the body, so everything that computes shadows can use it in place of the body.
 float GetNodeWidth(RibbonNode node, int index, float release, float4 random)
 {
     float outline = pow(saturate(sin(index / (RIBBON_NODE_COUNT - 1.0) * PI)), 0.7);
-    float life = lerp(_RibbonLife.x, _RibbonLife.y, random.y);
-    life = clamp(_RibbonLife.z - release, 1e-3, life);
-    return node.width * outline * (1 - smoothstep(life * 0.5, life, _Phase - release));
+    return node.width * outline * GetRemainingSize(release, random.y);
 }
 
 #endif

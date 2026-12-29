@@ -239,6 +239,8 @@ void ComposeSurface(uint3 id : SV_DispatchThreadID)
     float back = front + 2 * sqrt(LoadThickness(uv).x) * _Roundness;
     float scene = DepthToOffset(_SceneTex[id.xy].x);
 
-    _SurfaceOut[id.xy] = float4(front, back, scene, 0);
+    float matte = _FrameTex.SampleLevel(sampler_linear_clamp, uv, 1).a;
+
+    _SurfaceOut[id.xy] = float4(front, back, scene, matte);
     _BackdropOut[id.xy] = float4(_SceneColorTex[id.xy].rgb, _SceneWeightTex[id.xy].w);
 }

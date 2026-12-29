@@ -6,6 +6,10 @@
                 <ui:DropdownField name="sourceDropdown" class="select-dropdown" />
                 <ui:Label text="▾" picking-mode="Ignore" class="select-icon" />
             </ui:VisualElement>
+            <ui:VisualElement class="style-control">
+                <ui:DropdownField name="styleDropdown" class="select-dropdown" />
+                <ui:Label text="▾" picking-mode="Ignore" class="select-icon" />
+            </ui:VisualElement>
             <ui:VisualElement class="length-control">
                 <ui:DropdownField name="lengthDropdown" class="select-dropdown" />
                 <ui:Label text="▾" picking-mode="Ignore" class="select-icon" />

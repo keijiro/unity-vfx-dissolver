@@ -1,3 +1,4 @@
+using System;
 using System.Collections;
 using Dissolver;
 using Rvm.CoreML;
@@ -31,9 +32,11 @@ public sealed class PresentationPipeline : MonoBehaviour
 
         _source.SynchronizationResetRequested += ResetInput;
         _view.SourceSelectionChanged += _source.SelectSource;
+        _view.StyleSelectionChanged += SetStyle;
         _view.TriggerRequested += _effect.Trigger;
         _view.TempoChanged += SetTempo;
         _view.Initialize();
+        _view.SetStyles(Enum.GetNames(typeof(DissolveStyle)), (int)_effect.Style);
         _view.SetTempo((int)_effect.Bpm, _effect.Beats);
         StartCoroutine(InitializeSource());
     }
@@ -56,6 +59,7 @@ public sealed class PresentationPipeline : MonoBehaviour
         if (_view != null)
         {
             _view.SourceSelectionChanged -= _source.SelectSource;
+            _view.StyleSelectionChanged -= SetStyle;
             _view.TriggerRequested -= _effect.Trigger;
             _view.TempoChanged -= SetTempo;
             _view.Release();
@@ -69,6 +73,8 @@ public sealed class PresentationPipeline : MonoBehaviour
         _generator.Output = null;
         Destroy(_matte);
     }
+
+    void SetStyle(int index) => _effect.Style = (DissolveStyle)index;
 
     void SetTempo(int bpm, int beats) => (_effect.Bpm, _effect.Beats) = (bpm, beats);
 

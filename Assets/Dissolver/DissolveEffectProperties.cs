@@ -4,6 +4,10 @@ namespace Dissolver {
 
 public sealed partial class DissolveEffect
 {
+    // How the body comes apart. A change takes effect with the next trigger.
+    [field:SerializeField]
+    public DissolveStyle Style { get; set; } = DissolveStyle.Ribbons;
+
     // Timing
 
     [field:Header("Timing")]
@@ -49,7 +53,7 @@ public sealed partial class DissolveEffect
     [field:SerializeField, Range(0, 0.5f)]
     public float PushIn { get; set; } = 0.25f;
 
-    // How far the camera follows the ribbons, relative to the size of the subject, and
+    // How far the camera follows the fragments, relative to the size of the subject, and
     // how far it turns after them
     [field:SerializeField, Range(0, 3)]
     public float ChaseDistance { get; set; } = 1.2f;
@@ -68,6 +72,31 @@ public sealed partial class DissolveEffect
     [field:SerializeField, Range(0, 0.05f)]
     public float RibbonWidth { get; set; } = 0.02f;
 
+    // Pieces of the other styles. The sizes are relative to the size of the subject, too. The
+    // lower limits keep a close-up within the capacity of the piece buffer.
+
+    [field:Header("Pieces")]
+
+    // Height of a sheet of paper, which is half as wide
+    [field:SerializeField, Range(0.035f, 0.2f)]
+    public float KiteSize { get; set; } = 0.04f;
+
+    // Edge of the largest blocks. The smallest ones are a quarter of it.
+    [field:SerializeField, Range(0.08f, 0.3f)]
+    public float BlockSize { get; set; } = 0.12f;
+
+    // Width of the thickest rods. The thinnest ones are a quarter of it.
+    [field:SerializeField, Range(0.04f, 0.3f)]
+    public float RodSize { get; set; } = 0.08f;
+
+    // Height of the thickest slices. The thinnest ones are half of it.
+    [field:SerializeField, Range(0.02f, 0.2f)]
+    public float SliceSize { get; set; } = 0.03f;
+
+    // Air and shading, for all styles
+
+    [field:Header("Air")]
+
     // Distance the wind covers over the full length of the effect
     [field:SerializeField]
     public Vector3 Wind { get; set; } = new Vector3(0, 0.3f, 5);
@@ -75,11 +104,13 @@ public sealed partial class DissolveEffect
     [field:SerializeField, Range(0, 10)]
     public float Turbulence { get; set; } = 2.2f;
 
-    // Shadows that the ribbons cast on each other
+    [field:Header("Shading")]
+
+    // Shadows that the fragments cast on each other
     [field:SerializeField, Range(0, 1)]
     public float Shadow { get; set; } = 1;
 
-    // Loss of ambient light inside the tangle. One follows from the area of the ribbons.
+    // Loss of ambient light inside the tangle. One follows from the area of the fragments.
     [field:SerializeField, Range(0, 2)]
     public float Occlusion { get; set; } = 1;
 
@@ -87,11 +118,13 @@ public sealed partial class DissolveEffect
 
     [SerializeField, HideInInspector] ComputeShader _reconstruction = null;
     [SerializeField, HideInInspector] ComputeShader _ribbons = null;
+    [SerializeField, HideInInspector] ComputeShader _pieces = null;
     [SerializeField, HideInInspector] ComputeShader _occlusion = null;
     [SerializeField, HideInInspector] Shader _passthroughShader = null;
     [SerializeField, HideInInspector] Shader _backdropShader = null;
     [SerializeField, HideInInspector] Shader _bodyShader = null;
     [SerializeField, HideInInspector] Shader _ribbonShader = null;
+    [SerializeField, HideInInspector] Shader _pieceShader = null;
 
     [Space]
     [SerializeField] Camera _camera = null;

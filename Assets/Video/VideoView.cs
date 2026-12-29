@@ -15,8 +15,10 @@ public sealed class VideoView : MonoBehaviour
     static readonly int[] LengthChoices = { 1, 2, 4 };
 
     readonly List<string> _sourceChoices = new();
+    readonly List<string> _styleChoices = new();
     PanelRenderer _panelRenderer;
     DropdownField _sourceDropdown;
+    DropdownField _styleDropdown;
     Button _triggerButton;
     SliderInt _bpmSlider;
     DropdownField _lengthDropdown;
@@ -24,10 +26,12 @@ public sealed class VideoView : MonoBehaviour
     bool _controlsHidden;
     int _uiVersion = -1;
     int _selectedSourceIndex = -1;
+    int _selectedStyleIndex;
     int _bpm = 120;
     int _beats = 1;
 
     internal event Action<int> SourceSelectionChanged;
+    internal event Action<int> StyleSelectionChanged;
     internal event Action TriggerRequested;
     internal event Action<int, int> TempoChanged;
 
@@ -77,6 +81,14 @@ public sealed class VideoView : MonoBehaviour
             _sourceDropdown.SetValueWithoutNotify(string.Empty);
     }
 
+    internal void SetStyles(IEnumerable<string> choices, int selectedIndex)
+    {
+        _styleChoices.Clear();
+        _styleChoices.AddRange(choices);
+        _selectedStyleIndex = selectedIndex;
+        BindStyleDropdown();
+    }
+
     internal void SetTempo(int bpm, int beats)
     {
         (_bpm, _beats) = (bpm, beats);
@@ -107,6 +119,7 @@ public sealed class VideoView : MonoBehaviour
         _screen.RegisterCallback<ClickEvent>(OnScreenClick);
         _screen.EnableInClassList("controls-hidden", _controlsHidden);
         _sourceDropdown = root.Q<DropdownField>("sourceDropdown");
+        _styleDropdown = root.Q<DropdownField>("styleDropdown");
         _triggerButton = root.Q<Button>("triggerButton");
         _bpmSlider = root.Q<SliderInt>("bpmSlider");
         _lengthDropdown = root.Q<DropdownField>("lengthDropdown");
@@ -121,6 +134,7 @@ public sealed class VideoView : MonoBehaviour
         _bpmSlider.RegisterValueChangedCallback(OnBpmChanged);
         _lengthDropdown.RegisterValueChangedCallback(OnLengthChanged);
         BindSourceDropdown();
+        BindStyleDropdown();
     }
 
     void UnbindUI()
@@ -139,6 +153,9 @@ public sealed class VideoView : MonoBehaviour
         if (_sourceDropdown != null)
             _sourceDropdown.UnregisterValueChangedCallback(OnSourceDropdownChanged);
         _sourceDropdown = null;
+        if (_styleDropdown != null)
+            _styleDropdown.UnregisterValueChangedCallback(OnStyleDropdownChanged);
+        _styleDropdown = null;
     }
 
     void BindSourceDropdown()
@@ -152,10 +169,26 @@ public sealed class VideoView : MonoBehaviour
         _sourceDropdown.RegisterValueChangedCallback(OnSourceDropdownChanged);
     }
 
+    void BindStyleDropdown()
+    {
+        if (_styleDropdown == null || _styleChoices.Count == 0) return;
+
+        _styleDropdown.UnregisterValueChangedCallback(OnStyleDropdownChanged);
+        _styleDropdown.choices = new List<string>(_styleChoices);
+        _styleDropdown.SetValueWithoutNotify(_styleChoices[_selectedStyleIndex]);
+        _styleDropdown.RegisterValueChangedCallback(OnStyleDropdownChanged);
+    }
+
     void OnSourceDropdownChanged(ChangeEvent<string> change)
     {
         _selectedSourceIndex = _sourceDropdown.index;
         SourceSelectionChanged?.Invoke(_selectedSourceIndex);
+    }
+
+    void OnStyleDropdownChanged(ChangeEvent<string> change)
+    {
+        _selectedStyleIndex = _styleDropdown.index;
+        StyleSelectionChanged?.Invoke(_selectedStyleIndex);
     }
 
     void OnTriggerClicked() => TriggerRequested?.Invoke();

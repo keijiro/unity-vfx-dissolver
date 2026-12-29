@@ -32,22 +32,23 @@ public sealed partial class DissolveEffect
     const int RibbonNodeStride = sizeof(float) * 12;
     const int GridVertexCount = 256 * 144 * 6;
 
-    // The wind mostly blows along the Z axis, where the ribbons need more room.
+    // The wind mostly blows along the Z axis, where the fragments need more room.
     static readonly Vector3Int OcclusionGrid = new Vector3Int(64, 64, 128);
     const int ShadowMapSize = 2048;
 
-    // Shortest and longest life of a ribbon, and the phase that ends every life. Every
-    // ribbon is gone before the glitch has brought back the whole of the live video. The
+    // Shortest and longest life of a fragment, and the phase that ends every life. Every
+    // fragment is gone before the glitch has brought back the whole of the live video. The
     // ones that come loose early need a long life, or the screen would be empty by the
     // time the glitch sets in.
-    static readonly Vector3 RibbonLife = new Vector3(0.32f, 0.6f, 0.9f);
+    static readonly Vector3 FragmentLife = new Vector3(0.32f, 0.6f, 0.9f);
 
     // Upper limit of a simulation step in phase units
     const float MaxStepLength = 1.0f / 100;
 
     GlitchController _glitch;
     MaterialPropertyBlock _props;
-    (Material passthrough, Material backdrop, Material body, Material ribbon) _materials;
+    (Material passthrough, Material backdrop, Material body,
+     Material ribbon, Material piece) _materials;
     RenderTexture _frame;
     RenderTexture _surface;
     RenderTexture _backdrop;
@@ -61,7 +62,7 @@ public sealed partial class DissolveEffect
     GraphicsBuffer _seeds;
     GraphicsBuffer _ribbonNodes;
     GraphicsBuffer _ribbonIndices;
-    GraphicsBuffer _ribbonAreas;
+    GraphicsBuffer _fragmentAreas;
     CommandBuffer _shadowCommands;
 
     // Center and size of the subject in world units
@@ -72,6 +73,9 @@ public sealed partial class DissolveEffect
     int _measureGeneration;
     bool _measured;
 
+    // Style of the running effect. The property may change in the middle of it.
+    DissolveStyle _activeStyle;
+
     // Resources
 
     void AllocateResources()
@@ -79,7 +83,8 @@ public sealed partial class DissolveEffect
         _glitch = _camera.GetComponent<GlitchController>();
         _props = new MaterialPropertyBlock();
         _materials = (new Material(_passthroughShader), new Material(_backdropShader),
-                      new Material(_bodyShader), new Material(_ribbonShader));
+                      new Material(_bodyShader), new Material(_ribbonShader),
+                      new Material(_pieceShader));
 
         _frame = new RenderTexture(FrameWidth, FrameHeight, 0, RenderTextureFormat.ARGB32,
                                    RenderTextureReadWrite.sRGB)
@@ -102,12 +107,13 @@ public sealed partial class DissolveEffect
         var indices = new ushort[(RibbonNodeCount - 1) * 6];
         for (var i = 0; i < indices.Length; i++)
             indices[i] = (ushort)(i / 6 * 2 + corners[i % 6]);
-        _ribbonIndices = new GraphicsBuffer(GraphicsBuffer.Target.Index, indices.Length, sizeof(ushort));
-        _ribbonIndices.SetData(indices);
+        _ribbonIndices = CreateIndexBuffer(indices);
+
+        AllocatePieces();
 
         var cellCount = OcclusionGrid.x * OcclusionGrid.y * OcclusionGrid.z;
-        _ribbonAreas = CreateBuffer(cellCount, sizeof(uint));
-        _ribbonAreas.SetData(new uint[cellCount]);
+        _fragmentAreas = CreateBuffer(cellCount, sizeof(uint));
+        _fragmentAreas.SetData(new uint[cellCount]);
         _density = CreateVolume("Dissolver Density");
         _occlusionVolume = CreateVolume("Dissolver Occlusion");
 
@@ -124,6 +130,7 @@ public sealed partial class DissolveEffect
         Destroy(_materials.backdrop);
         Destroy(_materials.body);
         Destroy(_materials.ribbon);
+        Destroy(_materials.piece);
         Destroy(_frame);
         Destroy(_surface);
         Destroy(_backdrop);
@@ -137,7 +144,8 @@ public sealed partial class DissolveEffect
         _seeds?.Dispose();
         _ribbonNodes?.Dispose();
         _ribbonIndices?.Dispose();
-        _ribbonAreas?.Dispose();
+        _fragmentAreas?.Dispose();
+        ReleasePieces();
         _shadowCommands?.Dispose();
     }
 
@@ -169,6 +177,13 @@ public sealed partial class DissolveEffect
 
     static GraphicsBuffer CreateBuffer(int count, int stride) =>
         new GraphicsBuffer(GraphicsBuffer.Target.Structured, count, stride);
+
+    static GraphicsBuffer CreateIndexBuffer(ushort[] indices)
+    {
+        var buffer = new GraphicsBuffer(GraphicsBuffer.Target.Index, indices.Length, sizeof(ushort));
+        buffer.SetData(indices);
+        return buffer;
+    }
 
     // Capture
 
@@ -249,6 +264,7 @@ public sealed partial class DissolveEffect
         var thickness = SolveThickness();
 
         kernel = cs.FindKernel("ComposeSurface");
+        cs.SetTexture(kernel, "_FrameTex", _frame);
         cs.SetFloat("_Relief", Relief);
         cs.SetFloat("_Roundness", Roundness);
         cs.SetBuffer(kernel, "_Reference", _reference);
@@ -354,7 +370,16 @@ public sealed partial class DissolveEffect
     static RenderTexture GetThicknessMap(int width, int height) =>
         RenderTexture.GetTemporary(GetMapDescriptor(width, height, RenderTextureFormat.RGFloat));
 
-    // Ribbons
+    // Fragments
+
+    // The styles differ in the shape and the flight of their fragments, but all of them go
+    // through the same steps.
+
+    void SpawnFragments()
+    {
+        if (_activeStyle == DissolveStyle.Ribbons) SpawnRibbons(); else SpawnPieces();
+        _simulatedPhase = _readyPhase;
+    }
 
     void SpawnRibbons()
     {
@@ -378,39 +403,60 @@ public sealed partial class DissolveEffect
         cs.SetBuffer(kernel, "_Seeds", _seeds);
         cs.SetBuffer(kernel, "_RibbonNodes", _ribbonNodes);
         Dispatch(cs, kernel, RibbonCount, 1);
-
-        _simulatedPhase = _readyPhase;
     }
 
     // The simulation runs on the phase instead of on time, so the shapes don't depend on
     // the tempo or the frame rate. It splits long intervals but always ends exactly on
     // the current phase, because leftovers of a fixed step would show up as judder.
-    void AdvanceRibbons(float phase)
+    void AdvanceFragments(float phase)
     {
         var start = _simulatedPhase;
         _simulatedPhase = phase;
         if (phase <= start) return;
 
-        var cs = _ribbons;
-        var kernel = cs.FindKernel("AdvectRibbons");
+        var ribbons = _activeStyle == DissolveStyle.Ribbons;
+        var cs = ribbons ? _ribbons : _pieces;
+        var kernel = cs.FindKernel(ribbons ? "AdvectRibbons" : "AdvectPieces");
         var steps = Mathf.CeilToInt((phase - start) / MaxStepLength);
         var length = (phase - start) / steps;
         cs.SetVector("_Wind", Wind);
         cs.SetFloat("_Turbulence", Turbulence);
         cs.SetFloat("_StepLength", length);
-        cs.SetBuffer(kernel, "_RibbonNodes", _ribbonNodes);
+        SetFragmentBuffers(cs, kernel);
         for (var i = 1; i <= steps; i++)
         {
             cs.SetFloat("_StepPhase", start + length * i);
-            Dispatch(cs, kernel, RibbonCount, 1);
+            Dispatch(cs, kernel, ribbons ? RibbonCount : PieceCapacity, 1);
         }
     }
 
+    void SetFragmentBuffers(ComputeShader cs, int kernel)
+    {
+        if (_activeStyle == DissolveStyle.Ribbons)
+        {
+            cs.SetBuffer(kernel, "_RibbonNodes", _ribbonNodes);
+            return;
+        }
+        cs.SetBuffer(kernel, "_PieceCounter", _pieceCounter);
+        cs.SetBuffer(kernel, "_Pieces", _pieceBuffer);
+    }
+
+    // What to draw, both on the screen and in the shadow map
+    (Material material, GraphicsBuffer indices, int count) GetFragments() => _activeStyle switch
+    {
+        DissolveStyle.Flock => (_materials.piece, _kiteIndices, PieceCapacity),
+        DissolveStyle.Blocks => (_materials.piece, _boxIndices, PieceCapacity),
+        DissolveStyle.Rods => (_materials.piece, _boxIndices, PieceCapacity),
+        DissolveStyle.Slices => (_materials.piece, _sliceIndices, SpawnGridSize),
+        _ => (_materials.ribbon, _ribbonIndices, RibbonCount)
+    };
+
     // Shading
 
-    // Box that contains the ribbons, stretching downwind along with them. The fastest ones
-    // get 1.4 times the wind in AdvectRibbons. The turbulence can still carry a few out of
-    // the box, but up to phase 0.8 that was at most 0.2% of the nodes in both test videos.
+    // Box that contains the fragments, stretching downwind along with them. The fastest ones
+    // get 1.4 times the wind in AdvectRibbons and AdvectPieces. The turbulence can still
+    // carry a few out of the box, but up to phase 0.8 that was at most 0.2% of the ribbon
+    // nodes and 0.7% of the kites in both test videos.
     Bounds GetShadedBounds()
     {
         var bounds = new Bounds(_subject, Vector3.one * (_subject.w * 3));
@@ -424,19 +470,22 @@ public sealed partial class DissolveEffect
         var cs = _occlusion;
         SetCommonParameters(cs);
         cs.SetFloat("_Phase", _phase);
-        cs.SetVector("_RibbonLife", RibbonLife);
+        cs.SetVector("_FragmentLife", FragmentLife);
         cs.SetVector("_ShadeOrigin", bounds.min);
         cs.SetVector("_ShadeExtent", bounds.size);
         cs.SetInts("_GridSize", OcclusionGrid.x, OcclusionGrid.y, OcclusionGrid.z);
 
-        var kernel = cs.FindKernel("SplatDensity");
+        var ribbons = _activeStyle == DissolveStyle.Ribbons;
+        var kernel = cs.FindKernel(ribbons ? "SplatRibbons" : "SplatPieces");
         cs.SetInt("_RibbonCount", RibbonCount);
-        cs.SetBuffer(kernel, "_RibbonNodes", _ribbonNodes);
-        cs.SetBuffer(kernel, "_AreaBuffer", _ribbonAreas);
-        Dispatch(cs, kernel, RibbonCount, 1);
+        cs.SetInt("_PieceCapacity", PieceCapacity);
+        SetFragmentBuffers(cs, kernel);
+        if (!ribbons) cs.SetTexture(kernel, "_SurfaceTex", _surface);
+        cs.SetBuffer(kernel, "_AreaBuffer", _fragmentAreas);
+        Dispatch(cs, kernel, ribbons ? RibbonCount : PieceCapacity, 1);
 
         kernel = cs.FindKernel("ResolveDensity");
-        cs.SetBuffer(kernel, "_AreaBuffer", _ribbonAreas);
+        cs.SetBuffer(kernel, "_AreaBuffer", _fragmentAreas);
         cs.SetTexture(kernel, "_DensityOut", _density);
         Dispatch(cs, kernel, OcclusionGrid.x, OcclusionGrid.y, OcclusionGrid.z);
 
@@ -448,16 +497,16 @@ public sealed partial class DissolveEffect
     }
 
     // The shadows of URP would need a light in the scene that agrees with the key light in
-    // the shaders, and would fit the shadow map to the camera instead of to the ribbons.
+    // the shaders, and would fit the shadow map to the camera instead of to the fragments.
     void DrawShadowMap()
     {
+        var (material, indices, count) = GetFragments();
         _shadowCommands.Clear();
         _shadowCommands.SetRenderTarget(_shadowMap);
         _shadowCommands.ClearRenderTarget(true, false, Color.clear);
-        _shadowCommands.DrawProcedural(_ribbonIndices, Matrix4x4.identity, _materials.ribbon,
-                                       _materials.ribbon.FindPass("Shadow"),
-                                       MeshTopology.Triangles, _ribbonIndices.count,
-                                       RibbonCount, _props);
+        _shadowCommands.DrawProcedural(indices, Matrix4x4.identity, material,
+                                       material.FindPass("Shadow"),
+                                       MeshTopology.Triangles, indices.count, count, _props);
         Graphics.ExecuteCommandBuffer(_shadowCommands);
     }
 
@@ -487,9 +536,12 @@ public sealed partial class DissolveEffect
         _props.SetTexture("_SurfaceTex", _surface);
         _props.SetTexture("_BackdropTex", _backdrop);
         _props.SetBuffer("_RibbonNodes", _ribbonNodes);
+        _props.SetBuffer("_PieceCounter", _pieceCounter);
+        _props.SetBuffer("_Pieces", _pieceBuffer);
+        _props.SetInteger("_PieceColumns", _activeStyle == DissolveStyle.Slices ? SliceColumnCount : 2);
         _props.SetFloat("_OrbitWeight", orbit);
         _props.SetFloat("_BackdropLevel", Mathf.Lerp(1, 0.04f, Mathf.Sqrt(orbit)));
-        _props.SetVector("_RibbonLife", RibbonLife);
+        _props.SetVector("_FragmentLife", FragmentLife);
 
         var bounds = GetShadedBounds();
         _props.SetVector("_ShadeOrigin", bounds.min);
@@ -505,9 +557,9 @@ public sealed partial class DissolveEffect
         if (_phase < GetStageEnd(SweepEnd))
             Graphics.RenderPrimitives(GetRenderParams(_materials.body),
                                       MeshTopology.Triangles, GridVertexCount, 2);
-        Graphics.RenderPrimitivesIndexed(GetRenderParams(_materials.ribbon),
-                                         MeshTopology.Triangles, _ribbonIndices,
-                                         _ribbonIndices.count, 0, RibbonCount);
+        var (material, indices, count) = GetFragments();
+        Graphics.RenderPrimitivesIndexed(GetRenderParams(material), MeshTopology.Triangles,
+                                         indices, indices.count, 0, count);
     }
 
     RenderParams GetRenderParams(Material material) =>
@@ -530,7 +582,7 @@ public sealed partial class DissolveEffect
     // Shared shader parameters
 
     // The first release coincides with the first frame in 3D. Any earlier, and that frame
-    // would already have holes and ribbons in flight, which shows as a jump.
+    // would already have holes and fragments in flight, which shows as a jump.
     Vector4 SweepVector => new Vector4(_readyPhase, GetStageEnd(SweepEnd), 0.4f, _seed);
 
     void SetCommonParameters(ComputeShader cs)
@@ -539,6 +591,8 @@ public sealed partial class DissolveEffect
         cs.SetFloat("_CaptureDistance", CaptureDistance);
         cs.SetVector("_Subject", _subject);
         cs.SetVector("_Sweep", SweepVector);
+        cs.SetInt("_Style", (int)_activeStyle);
+        cs.SetFloat("_PieceSize", GetPieceSize());
     }
 
     void SetCommonParameters()
@@ -547,6 +601,8 @@ public sealed partial class DissolveEffect
         _props.SetFloat("_CaptureDistance", CaptureDistance);
         _props.SetVector("_Subject", _subject);
         _props.SetVector("_Sweep", SweepVector);
+        _props.SetInteger("_Style", (int)_activeStyle);
+        _props.SetFloat("_PieceSize", GetPieceSize());
         _props.SetFloat("_Phase", _phase);
     }
 

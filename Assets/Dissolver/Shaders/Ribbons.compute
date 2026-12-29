@@ -5,6 +5,7 @@
 #pragma kernel AdvectRibbons
 
 #include "Common.hlsl"
+#include "Flow.hlsl"
 #include "Ribbon.hlsl"
 
 SamplerState sampler_linear_clamp;
@@ -19,10 +20,6 @@ RWStructuredBuffer<RibbonNode> _RibbonNodes;
 uint2 _SeedGrid;
 uint _RibbonCount;
 float2 _RibbonShape; // Length and half width relative to the subject size
-float3 _Wind;
-float _Turbulence;
-float _StepPhase;
-float _StepLength;
 
 // Distance between neighboring nodes while the ribbon lies on the surface. Squaring makes
 // a few long streamers among many short pieces.
@@ -150,10 +147,6 @@ void AdvectRibbons(uint3 id : SV_DispatchThreadID)
     if (age <= 0) return;
 
     float4 h = Hash4(uint4(ribbon, asuint(_Sweep.w), 0, 4));
-
-    // Neighbors see almost the same field and flow together in locks. The slight shift
-    // is enough to fan them out.
-    float3 shift = (h.xyz - 0.5) * 0.2 - normalize(_Wind) * _StepPhase * 1.2;
     float3 wind = _Wind * lerp(0.6, 1.4, h.w);
 
     // The ribbons grow longer as they fly.
@@ -164,10 +157,9 @@ void AdvectRibbons(uint3 id : SV_DispatchThreadID)
     {
         RibbonNode node = _RibbonNodes[first + i];
 
-        float3 q = (node.position - _Subject.xyz) / _Subject.w + shift;
-        float3 flow = CurlNoise(q * 0.8 + _Sweep.w) + CurlNoise(q * 1.9 - _Sweep.w) * 0.4;
+        float3 swirl = GetSwirl(node.position, h.xyz);
         float ramp = smoothstep(0, 0.2, _StepPhase - node.release);
-        node.position += (wind + flow * _Turbulence) * _Subject.w * ramp * _StepLength;
+        node.position += (wind + swirl * _Turbulence) * _Subject.w * ramp * _StepLength;
 
         // A node that hasn't come loose yet still gives way to the pull of the rope,
         // which peels the ribbon off the body.

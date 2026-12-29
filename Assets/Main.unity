@@ -230,6 +230,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: f190fdd28772d47cfaebac44c31cc626, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::Dissolver.DissolveEffect
+  <Style>k__BackingField: 0
   <Bpm>k__BackingField: 120
   <Beats>k__BackingField: 2
   <Relief>k__BackingField: 1
@@ -243,17 +244,23 @@ MonoBehaviour:
   <ChaseTurn>k__BackingField: 22
   <RibbonLength>k__BackingField: 0.6
   <RibbonWidth>k__BackingField: 0.02
+  <KiteSize>k__BackingField: 0.04
+  <BlockSize>k__BackingField: 0.12
+  <RodSize>k__BackingField: 0.08
+  <SliceSize>k__BackingField: 0.03
   <Wind>k__BackingField: {x: 0, y: 0.3, z: 5}
   <Turbulence>k__BackingField: 2.2
   <Shadow>k__BackingField: 1
   <Occlusion>k__BackingField: 1
   _reconstruction: {fileID: 7200000, guid: 87a3c0f8319984d4ba1d4aa1d6ae4289, type: 3}
   _ribbons: {fileID: 7200000, guid: ebf4c3b42fad049b682d9a99c2f7a4f6, type: 3}
+  _pieces: {fileID: 7200000, guid: 03ba88d51fb174dc69d9323e18f7286b, type: 3}
   _occlusion: {fileID: 7200000, guid: af8e7fd56a5014065bff7a379faa1f2c, type: 3}
   _passthroughShader: {fileID: 4800000, guid: 237256de1859147c0ae1d56b68f3fe19, type: 3}
   _backdropShader: {fileID: 4800000, guid: f15ee311e66574556ab6b6c3632cbc7e, type: 3}
   _bodyShader: {fileID: 4800000, guid: 06dcbb5d1b6224202ac7c391863a6cf7, type: 3}
   _ribbonShader: {fileID: 4800000, guid: c9a4c15dd1ec74e92890d70c9b1775d5, type: 3}
+  _pieceShader: {fileID: 4800000, guid: 5b93f27139c9e418ba2f97a9ef554cf1, type: 3}
   _camera: {fileID: 1411473418}
 --- !u!114 &897517098
 MonoBehaviour:

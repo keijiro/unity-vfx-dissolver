@@ -43,7 +43,7 @@ float4 Frag(float4 position : SV_Position,
     float gap = (1 - fill.a) * smoothstep(0, 0.04, _OrbitWeight);
     float3 color = lerp(frame, fill.rgb, gap);
 
-    // Draining the color along with the light leaves all of it to the ribbons.
+    // Draining the color along with the light leaves all of it to the fragments.
     color = lerp(dot(color, float3(0.2126, 0.7152, 0.0722)), color, _BackdropLevel);
     return float4(color * _BackdropLevel, 1);
 }

@@ -22,6 +22,7 @@
 }
 
 .source-control,
+.style-control,
 .length-control {
     max-width: 100%;
     height: 40px;
@@ -32,6 +33,7 @@
     width: 420px;
 }
 
+.style-control,
 .length-control {
     width: 130px;
 }

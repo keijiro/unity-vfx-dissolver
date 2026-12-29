@@ -1,0 +1,300 @@
+// Cuts the reconstructed body into pieces and carries them away.
+//
+// The ribbons only peel the surface off. The pieces take the whole body with them, from the
+// front shell to the back shell, and each style cuts it in its own way.
+
+#pragma kernel SpawnFlock
+#pragma kernel SpawnBlocks
+#pragma kernel SpawnRods
+#pragma kernel SpawnSlices
+#pragma kernel AdvectPieces
+
+#include "Common.hlsl"
+#include "Flow.hlsl"
+#include "Piece.hlsl"
+
+SamplerState sampler_linear_clamp;
+
+Texture2D<float4> _FrameTex;
+Texture2D<float4> _SurfaceTex;
+
+RWStructuredBuffer<uint> _PieceCounter;
+RWStructuredBuffer<Piece> _Pieces;
+
+uint _PieceCapacity;
+uint2 _SpawnGrid;
+
+// Points of the frame that belong to the subject
+bool IsInside(float2 p)
+{
+    float2 uv = PlaneToFrame(p);
+    return all(uv > 0) && all(uv < 1) && _FrameTex.SampleLevel(sampler_linear_clamp, uv, 0).a > 0.5;
+}
+
+// Front and back z under a point
+float2 GetShells(float2 p)
+{
+    return _SurfaceTex.SampleLevel(sampler_linear_clamp, PlaneToFrame(p), 0).xy;
+}
+
+// Matte around a point, including the blur that comes with a coarse color
+float SampleSoftMatte(float2 p)
+{
+    return _FrameTex.SampleLevel(sampler_linear_clamp, PlaneToFrame(p), 2).a;
+}
+
+// The nearest place that has no trace of the scene behind in its color. The body gets
+// thicker away from the outline, so this climbs up the thickness.
+float2 GetCore(float2 p)
+{
+    float d = _Subject.w * 0.01;
+    for (uint i = 0; i < 6 && SampleSoftMatte(p) < 0.98; i++)
+    {
+        float2 l = GetShells(p - float2(d, 0)), r = GetShells(p + float2(d, 0));
+        float2 b = GetShells(p - float2(0, d)), t = GetShells(p + float2(0, d));
+        float2 slope = float2((r.y - r.x) - (l.y - l.x), (t.y - t.x) - (b.y - b.x));
+        p += slope / max(length(slope), 1e-5) * d;
+    }
+    return PlaneToFrame(p);
+}
+
+float4 GetCellRandom(float3 center, uint salt)
+{
+    return Hash4(uint4(asuint(center), asuint(_Sweep.w) + salt));
+}
+
+// The caller sets the shape and the timing.
+void AppendPiece(Piece piece)
+{
+    uint index;
+    InterlockedAdd(_PieceCounter[0], 1, index);
+    if (index >= _PieceCapacity) return;
+    piece.position = piece.tail = GetRestCenter(piece);
+    piece.core = GetCore(piece.origin.xy);
+    if (_Style == STYLE_FLOCK) piece.tail.y -= piece.extent.y;
+    if (_Style == STYLE_RODS)
+    {
+        float2 uv = PlaneToFrame(piece.origin.xy);
+        piece.position = FrameToWorld(uv, piece.origin.z + piece.extent.z);
+        piece.tail = FrameToWorld(uv, piece.origin.z - piece.extent.z);
+    }
+    _Pieces[index] = piece;
+}
+
+// Layers of kites from the front shell to the back shell
+[numthreads(8, 8, 1)]
+void SpawnFlock(uint3 id : SV_DispatchThreadID)
+{
+    const uint Layers = 7;
+
+    if (any(id.xy >= _SpawnGrid)) return;
+    float2 q = (int2)(id.xy - _SpawnGrid / 2) + 0.5;
+    float2 p = float2(q.x - q.y, q.x + q.y) / 2 * KiteSize * _PieceSize + _Subject.xy;
+    if (!IsInside(p)) return;
+
+    float2 shells = GetShells(p);
+    for (uint i = 0; i < Layers; i++)
+    {
+        Piece piece = (Piece)0;
+        piece.layer = i / (Layers - 1.0);
+        piece.origin = float3(p, lerp(shells.x, shells.y, piece.layer));
+        piece.extent = float3(KiteSize * _PieceSize / 2, 0);
+        float4 h = GetCellRandom(piece.origin, i);
+        piece.release = ReleasePhase(PlaneToFrame(p));
+        piece.delay = h.x * 0.08;
+        piece.random = h.y;
+        AppendPiece(piece);
+    }
+}
+
+// Portion of a block that lies in the body, from four probes
+float GetOccupancy(float3 center, float size)
+{
+    float sum = 0;
+    for (uint i = 0; i < 4; i++)
+    {
+        float2 p = center.xy + (float2(i & 1, i >> 1) - 0.5) * size * 0.8;
+        if (!IsInside(p)) continue;
+        float2 shells = GetShells(p);
+        sum += center.z > shells.x && center.z < max(shells.y, shells.x + size);
+    }
+    return sum / 4;
+}
+
+void AppendBlock(float3 center, float size, float release)
+{
+    float2 shells = GetShells(center.xy);
+    float4 h = GetCellRandom(center, 0);
+    Piece piece = (Piece)0;
+    piece.origin = center;
+    piece.extent = size / 2;
+    piece.layer = saturate((center.z - shells.x) / max(shells.y - shells.x, 1e-3));
+    piece.release = release;
+
+    // The wind takes the far side first, so the body hollows out from behind.
+    piece.delay = 0.02 + 0.1 * (1 - piece.layer) + 0.06 * h.x;
+    piece.random = h.y;
+    AppendPiece(piece);
+}
+
+// An octree with three levels. A block stays whole only if it is inside of the body, which
+// spends the small ones on the surface and on thin parts.
+[numthreads(8, 8, 1)]
+void SpawnBlocks(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _SpawnGrid)) return;
+    float2 p = ((int2)(id.xy - _SpawnGrid / 2) + 0.5) * _PieceSize + _Subject.xy;
+
+    uint i, j;
+    float2 range = float2(1e3, -1e3);
+    for (i = 0; i < 16; i++)
+    {
+        float2 probe = p + ((float2(i & 3, i >> 2) + 0.5) / 4 - 0.5) * _PieceSize;
+        if (!IsInside(probe)) continue;
+        float2 shells = GetShells(probe);
+        range = float2(min(range.x, shells.x), max(range.y, shells.y));
+    }
+    if (range.x > range.y) return;
+
+    float release = ReleasePhase(PlaneToFrame(p));
+    for (int k = (int)floor(range.x / _PieceSize); k <= (int)floor(range.y / _PieceSize); k++)
+    {
+        float3 large = float3(p, (k + 0.5) * _PieceSize);
+        if (GetOccupancy(large, _PieceSize) == 1 && GetCellRandom(large, 1).x < 0.65)
+        {
+            AppendBlock(large, _PieceSize, release);
+            continue;
+        }
+        for (i = 0; i < 8; i++)
+        {
+            float size = _PieceSize / 2;
+            float3 medium = large + (float3(i & 1, (i >> 1) & 1, i >> 2) - 0.5) * size;
+            if (GetOccupancy(medium, size) == 1 && GetCellRandom(medium, 1).x < 0.7)
+            {
+                AppendBlock(medium, size, release);
+                continue;
+            }
+            for (j = 0; j < 8; j++)
+            {
+                float3 small = medium + (float3(j & 1, (j >> 1) & 1, j >> 2) - 0.5) * size / 2;
+                if (GetOccupancy(small, size / 2) >= 0.5) AppendBlock(small, size / 2, release);
+            }
+        }
+    }
+}
+
+// A cell of the quadtree becomes one rod if it is inside of the body. Otherwise the smallest
+// cells fill it as far as they can, and they fly as one because they share the random number.
+[numthreads(8, 8, 1)]
+void SpawnRods(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id.xy >= _SpawnGrid)) return;
+    float unit = _PieceSize / 4;
+    float2 q = ((int2)(id.xy - _SpawnGrid / 2) + 0.5) * unit;
+    float3 cell = GetRodCell(q);
+
+    bool whole = true;
+    for (uint i = 0; i < 16; i++)
+    {
+        float2 probe = cell.xy + ((float2(i & 3, i >> 2) + 0.5) / 4 - 0.5) * cell.z;
+        whole = whole && IsInside(probe + _Subject.xy);
+    }
+
+    // Only one of the small cells speaks for the whole cell.
+    if (whole && any(q > cell.xy - cell.z / 2 + unit)) return;
+    float2 p = (whole ? cell.xy : q) + _Subject.xy;
+    if (!IsInside(p)) return;
+
+    float2 shells = GetShells(p);
+    float4 h = GetCellRandom(cell, 0);
+    Piece piece = (Piece)0;
+    piece.origin = float3(p, (shells.x + shells.y) / 2);
+    piece.extent = float3((whole ? cell.z : unit).xx, max(shells.y - shells.x, unit)) / 2;
+    piece.release = ReleasePhase(PlaneToFrame(p));
+    piece.delay = h.x * 0.06;
+    piece.random = h.y;
+    AppendPiece(piece);
+}
+
+// Only the first column of the grid does anything.
+[numthreads(8, 8, 1)]
+void SpawnSlices(uint3 id : SV_DispatchThreadID)
+{
+    const uint Probes = 256;
+
+    if (id.x > 0 || id.y >= _SpawnGrid.y) return;
+    float unit = _PieceSize / 2;
+    float q = ((int)(id.y - _SpawnGrid.y / 2) + 0.5) * unit;
+    float2 cell = GetSliceCell(q);
+    if (q > cell.x - cell.y / 2 + unit) return;
+
+    // Extent of the row and the middle of the body in it
+    float2 range = float2(1e3, -1e3);
+    float3 sum = 0;
+    for (uint i = 0; i < Probes * 3; i++)
+    {
+        float2 p = float2((i % Probes + 0.5) / Probes * 2 - 1, 0) * FrameAspect;
+        p.y = _Subject.y + cell.x + ((int)(i / Probes) - 1) * cell.y * 0.45;
+        if (!IsInside(p)) continue;
+        range = float2(min(range.x, p.x), max(range.y, p.x));
+        float2 shells = GetShells(p);
+        sum += float3(p.x, (shells.x + shells.y) / 2, 1);
+    }
+    if (sum.z == 0) return;
+
+    float4 h = GetCellRandom(float3(cell, 0), 0);
+    float margin = 2 * FrameAspect / Probes;
+    Piece piece = (Piece)0;
+    piece.origin = float3((range.x + range.y) / 2, _Subject.y + cell.x, sum.y / sum.z);
+    piece.extent = float3((range.y - range.x) / 2 + margin, cell.y / 2, 0);
+    piece.release = ReleasePhase(PlaneToFrame(piece.origin.xy));
+    piece.delay = h.x * 0.05;
+    piece.random = h.y;
+    AppendPiece(piece);
+}
+
+// The wind is the same as that of the ribbons, or the camera would lose the pieces.
+[numthreads(16, 1, 1)]
+void AdvectPieces(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= min(_PieceCounter[0], _PieceCapacity)) return;
+    Piece piece = _Pieces[id.x];
+
+    float age = _StepPhase - piece.release - piece.delay;
+    if (age <= 0) return;
+
+    float4 h = Hash4(uint4(asuint(piece.random), asuint(_Sweep.w), 0, 4));
+    float3 wind = _Wind * lerp(0.6, 1.4, h.w);
+    float unit = _Subject.w * _StepLength;
+    float ramp = smoothstep(0, 0.2, age);
+
+    if (_Style == STYLE_FLOCK)
+    {
+        // The kites keep their distance to a point that they drag along, which turns them in
+        // the direction of the flight.
+        float3 swirl = GetSwirl(piece.position, h.xyz);
+        piece.position += (wind + swirl * _Turbulence * 1.3) * unit * ramp;
+        float3 d = piece.tail - piece.position;
+        piece.tail = piece.position + d * min(1, piece.extent.y / max(length(d), 1e-5));
+    }
+    else if (_Style == STYLE_BLOCKS)
+    {
+        float3 swirl = GetSwirl(piece.position, h.xyz);
+        piece.position += (wind + swirl * _Turbulence * 0.6) * unit * ramp;
+    }
+    else if (_Style == STYLE_RODS)
+    {
+        // The near end holds on for a while, which draws the rod out.
+        float lag = lerp(0.06, 0.2, h.x);
+        piece.position += wind * unit * ramp;
+        piece.tail += wind * unit * smoothstep(0, 0.2, age - lag);
+    }
+    else
+    {
+        float speed = saturate(GetSliceSway(piece).y * 0.6 + 0.3 + h.w * 0.4);
+        wind = _Wind * lerp(0.6, 1.4, speed);
+        float3 swirl = GetSwirl(piece.position, 0.5);
+        piece.position += (wind + swirl * _Turbulence * 0.5) * unit * ramp;
+    }
+    _Pieces[id.x] = piece;
+}

@@ -1,29 +1,35 @@
-// Estimates how much ambient light gets into the tangle of ribbons.
+// Estimates how much ambient light gets into the tangle of fragments.
 //
-// Screen-space occlusion has little to work with here. The ribbons are thin, and most of
-// what surrounds them is off the screen or behind other ribbons. This treats them as a
+// Screen-space occlusion has little to work with here. The fragments are thin, and most of
+// what surrounds them is off the screen or behind other fragments. This treats them as a
 // cloud instead: it collects their area in a grid and looks around from every cell.
 
-#pragma kernel SplatDensity
+#pragma kernel SplatRibbons
+#pragma kernel SplatPieces
 #pragma kernel ResolveDensity
 #pragma kernel GatherOcclusion
 
 #include "Ribbon.hlsl"
+#include "Piece.hlsl"
 
 // Precision of the areas in the integer buffer, in units of the squared size of the
 // subject. A cell overflows at 256. With the default settings, the fullest cell was seen
-// at 0.3, and all the ribbons together at 78.
+// at 0.3, and all the ribbons together at 78. The other styles stay below that.
 #define AREA_SCALE (1 << 24)
 
 SamplerState sampler_linear_clamp;
 
+Texture2D<float4> _SurfaceTex;
 StructuredBuffer<RibbonNode> _RibbonNodes;
+StructuredBuffer<uint> _PieceCounter;
+StructuredBuffer<Piece> _Pieces;
 RWStructuredBuffer<uint> _AreaBuffer;
 Texture3D<float> _DensityTex;
 RWTexture3D<float> _DensityOut;
 RWTexture3D<float> _OcclusionOut;
 
 uint _RibbonCount;
+uint _PieceCapacity;
 uint3 _GridSize;
 float _Occlusion;
 
@@ -32,10 +38,27 @@ uint CellToIndex(uint3 cell)
     return (cell.z * _GridSize.y + cell.y) * _GridSize.x + cell.x;
 }
 
-// Distributes the area of each segment among the eight nearest cells, so that the shade
-// changes smoothly while the ribbons pass from cell to cell
+// Distributes an area among the eight nearest cells, so that the shade changes smoothly
+// while the fragments pass from cell to cell
+void SplatArea(float3 p, float area)
+{
+    area *= AREA_SCALE / (_Subject.w * _Subject.w);
+
+    float3 q = (p - _ShadeOrigin) / _ShadeExtent * _GridSize - 0.5;
+    if (any(q < 0) || any(q >= _GridSize - 1.0)) return;
+
+    uint3 cell = (uint3)q;
+    float3 t = q - cell;
+    for (uint corner = 0; corner < 8; corner++)
+    {
+        uint3 offset = uint3(corner & 1, (corner >> 1) & 1, corner >> 2);
+        float3 w = lerp(1 - t, t, offset);
+        InterlockedAdd(_AreaBuffer[CellToIndex(cell + offset)], (uint)(area * w.x * w.y * w.z));
+    }
+}
+
 [numthreads(16, 1, 1)]
-void SplatDensity(uint3 id : SV_DispatchThreadID)
+void SplatRibbons(uint3 id : SV_DispatchThreadID)
 {
     uint ribbon = id.x;
     if (ribbon >= _RibbonCount) return;
@@ -49,20 +72,48 @@ void SplatDensity(uint3 id : SV_DispatchThreadID)
     {
         RibbonNode node = _RibbonNodes[first + i];
         float3 p = GetNodePosition(node, i, h);
-        float area = GetNodeWidth(node, i, release, h) * 2 * distance(p, prev);
-        area *= AREA_SCALE / (_Subject.w * _Subject.w);
+        SplatArea(p, GetNodeWidth(node, i, release, h) * 2 * distance(p, prev));
         prev = p;
+    }
+}
 
-        float3 q = (p - _ShadeOrigin) / _ShadeExtent * _GridSize - 0.5;
-        if (any(q < 0) || any(q >= _GridSize - 1.0)) continue;
+// The area here is that of a strip that blocks as much light as the piece does. For a closed
+// shape, that is half of its surface.
+[numthreads(16, 1, 1)]
+void SplatPieces(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= min(_PieceCounter[0], _PieceCapacity)) return;
+    Piece piece = _Pieces[id.x];
 
-        uint3 cell = (uint3)q;
-        float3 t = q - cell;
-        for (uint corner = 0; corner < 8; corner++)
+    // Probes along the axes of the piece, enough for a distance of about one cell
+    uint3 count = 1;
+    if (_Style == STYLE_BLOCKS) count = 2;
+    if (_Style == STYLE_RODS) count = uint3(1, 1, 16);
+    if (_Style == STYLE_SLICES) count = uint3(32, 1, 6);
+
+    float scale = GetPieceScale(piece);
+    if (scale == 0) return;
+    float3 full = piece.extent * 2 * scale;
+
+    for (uint x = 0; x < count.x; x++)
+    {
+        float2 across = float2((x + 0.5) / count.x * 2 - 1, 0);
+
+        // The rods and the slices differ in length from place to place.
+        float3 near = GetPiecePoint(piece, float3(across, -1), _SurfaceTex, sampler_linear_clamp);
+        float3 far = GetPiecePoint(piece, float3(across, 1), _SurfaceTex, sampler_linear_clamp);
+        float len = distance(near, far);
+
+        float area = full.x * full.y / 2;
+        if (_Style == STYLE_BLOCKS) area = full.x * full.x * 3;
+        if (_Style == STYLE_RODS) area = full.x * full.y + (full.x + full.y) * len;
+        if (_Style == STYLE_SLICES) area = full.x * len;
+        area /= count.x * count.y * count.z;
+
+        for (uint yz = 0; yz < count.y * count.z; yz++)
         {
-            uint3 offset = uint3(corner & 1, (corner >> 1) & 1, corner >> 2);
-            float3 w = lerp(1 - t, t, offset);
-            InterlockedAdd(_AreaBuffer[CellToIndex(cell + offset)], (uint)(area * w.x * w.y * w.z));
+            float2 t = (float2(yz % count.y, yz / count.y) + 0.5) / count.yz * 2 - 1;
+            SplatArea(GetPiecePoint(piece, float3(across.x, t), _SurfaceTex, sampler_linear_clamp), area);
         }
     }
 }
@@ -88,7 +139,7 @@ float SampleDensity(float3 p)
 }
 
 // Averages the light from the eight diagonals. The rays start about one cell away, or
-// every ribbon would shade itself.
+// every fragment would shade itself.
 [numthreads(4, 4, 4)]
 void GatherOcclusion(uint3 id : SV_DispatchThreadID)
 {

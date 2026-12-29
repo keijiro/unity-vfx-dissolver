@@ -3,7 +3,7 @@ using UnityEngine;
 
 namespace Dissolver {
 
-// Shows the live video, and on a trigger turns the person in it into ribbons.
+// Shows the live video, and on a trigger takes the person in it apart.
 //
 // The camera sits at the capture position while the video is live. The reconstruction
 // projects back to the very same pixels from there, so the effect can replace the video
@@ -56,6 +56,7 @@ public sealed partial class DissolveEffect : MonoBehaviour
 
         _startTime = Time.timeAsDouble;
         _duration = Beats * 60 / Bpm;
+        _activeStyle = Style;
         _phase = 0;
         _orbitSign = -_orbitSign;
         _state = State.Capturing;
@@ -115,13 +116,13 @@ public sealed partial class DissolveEffect : MonoBehaviour
                 }
                 _readyPhase = _phase;
                 BuildSurface();
-                SpawnRibbons();
+                SpawnFragments();
                 CancelInference();
                 _state = State.Running;
             }
         }
 
-        if (_state == State.Running) AdvanceRibbons(_phase);
+        if (_state == State.Running) AdvanceFragments(_phase);
     }
 
     void Finish()
@@ -164,7 +165,7 @@ public sealed partial class DissolveEffect : MonoBehaviour
         CaptureTan * Mathf.Max(1, FrameAspect / _camera.aspect);
 
     // Three moves overlap. The camera closes in on the subject while the orbit gathers
-    // speed, swoops around it, and then goes after the ribbons. All of them start from
+    // speed, swoops around it, and then goes after the fragments. All of them start from
     // zero, so the first frame in 3D still matches the video.
     void UpdateCamera()
     {
@@ -174,12 +175,12 @@ public sealed partial class DissolveEffect : MonoBehaviour
         var weight = GetOrbitWeight();
 
         // The orbit takes its time to get going, so this has to be the first visible move.
-        // It lets go as the orbit takes over, because the ribbons need the room.
+        // It lets go as the orbit takes over, because the fragments need the room.
         var push = Mathf.SmoothStep(0, 1, GetProgress(_readyPhase, GetStageEnd(PushEnd)));
         push *= PushIn * (1 - weight);
 
         // The chase keeps accelerating until the glitch hides it. Easing out at the end
-        // would look like giving up on the ribbons.
+        // would look like giving up on the fragments.
         var chase = GetProgress(Mathf.Max(ChaseStart, _readyPhase), 1);
         chase *= chase;
 
@@ -202,13 +203,13 @@ public sealed partial class DissolveEffect : MonoBehaviour
         offset.z *= Mathf.Lerp(1, Mathf.Clamp(_subject.w / CloseUpSize, 0.5f, 1), weight);
         offset *= 1 - push;
 
-        // Aiming a little downwind leaves room for the ribbons.
+        // Aiming a little downwind leaves room for the fragments.
         var lead = 0.4f * weight + ChaseDistance * chase;
         var target = (Vector3)_subject + Wind.normalized * (_subject.w * lead);
         var position = target + rotation * offset;
 
         // Turning on the spot looks down the wind. Taking the angle back from the orbit
-        // instead would swing the camera upwind, away from the ribbons.
+        // instead would swing the camera upwind, away from the fragments.
         yaw -= ChaseTurn * chase * _orbitSign;
         rotation = Quaternion.Euler(pitch, yaw, bank);
 
