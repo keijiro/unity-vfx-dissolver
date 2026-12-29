@@ -43,13 +43,15 @@ float3 SurfaceNormal(Texture2D<float4> map, SamplerState smp, float2 uv, bool ba
 
 // Phase at which the surface under a frame UV comes loose. The mesh disappears and the
 // ribbons take off by the same function, so one always replaces the other. It sweeps from
-// the head down, and the noise breaks up the front line.
+// the head down, and the noise breaks up the front line. The noise also leaves little to
+// release at first, which made the breakup look late, so the power brings it forward.
 float ReleasePhase(float2 uv)
 {
     float2 p = (FrameToWorld(uv, 0).xy - _Subject.xy) / _Subject.w;
     float sweep = 0.5 - 0.6 * p.y;
     float noise = SimplexNoiseGrad(float3(p * 2.5, _Sweep.w)).w * 0.5 + 0.5;
-    return lerp(_Sweep.x, _Sweep.y, saturate(lerp(sweep, noise, _Sweep.z)));
+    float order = saturate(lerp(sweep, noise, _Sweep.z));
+    return lerp(_Sweep.x, _Sweep.y, pow(order, 1.5));
 }
 
 // The key light comes from the capture side, so the camera sees it raking across the

@@ -13,10 +13,9 @@ public sealed partial class DissolveEffect : MonoBehaviour
 {
     enum State { Live, Capturing, Running }
 
-    // Schedule in phase units, where the whole effect runs from 0 to 1. The stages
-    // overlap: the surface starts to break while the camera is still moving.
+    // Schedule in phase units, where the whole effect runs from 0 to 1. The camera move
+    // and the breakup have no start here, because both begin with the first frame in 3D.
     const float OrbitEnd = 0.55f;
-    const float SweepStart = 0.2f;
     const float SweepEnd = 0.48f;
     const float GlitchStart = 0.8f;
 
@@ -112,10 +111,10 @@ public sealed partial class DissolveEffect : MonoBehaviour
                     Finish();
                     return;
                 }
+                _readyPhase = _phase;
                 BuildSurface();
                 SpawnRibbons();
                 CancelInference();
-                _readyPhase = _phase;
                 _state = State.Running;
             }
         }
@@ -151,6 +150,10 @@ public sealed partial class DissolveEffect : MonoBehaviour
         if (_depthSubmitted) _estimator.Reset();
         _depthSubmitted = false;
     }
+
+    // End of a stage that begins when the surface becomes available. A very late surface
+    // still gets a short stage instead of a jump.
+    float GetStageEnd(float scheduled) => Mathf.Max(scheduled, _readyPhase + 0.1f);
 
     // Camera
 
@@ -190,7 +193,7 @@ public sealed partial class DissolveEffect : MonoBehaviour
     float GetOrbitWeight()
     {
         if (_state != State.Running) return 0;
-        var t = Mathf.InverseLerp(_readyPhase, Mathf.Max(OrbitEnd, _readyPhase + 0.1f), _phase);
+        var t = Mathf.InverseLerp(_readyPhase, GetStageEnd(OrbitEnd), _phase);
         return t * t * t * (t * (t * 6 - 15) + 10);
     }
 

@@ -23,16 +23,18 @@ sequence of separate steps would read as a slideshow.
 | --- | --- |
 | 0 | The picture freezes on the captured frame, and the inference starts. |
 | Inference done – 0.55 | The camera orbits to the side. The backdrop loses its color and most of its light. |
-| 0.20 – 0.48 | The body comes loose, roughly from the head down. |
-| 0.20 – 0.90 | The ribbons stream away. Each one lives for 0.28 to 0.42. |
+| Inference done – 0.48 | The body comes loose, roughly from the head down. |
+| Inference done – 0.90 | The ribbons stream away. Each one lives for 0.32 to 0.60, but not beyond 0.90. |
 | 0.80 – 1.00 | The glitch swells and dies down. |
 | 0.83 – 0.94 | The live video returns slice by slice under the glitch. |
 
 These rules hold the timeline together:
 
 - **The end is on the beat, not the start of the motion.** The phase counts from
-  the trigger, so the latency of the inference shortens the camera move instead of
-  delaying the end.
+  the trigger, so the latency of the inference shortens the camera move and the
+  breakup instead of delaying the end.
+- **The breakup starts with the effect.** The body begins to come loose in the first
+  frame in 3D, together with the camera move, rather than after it.
 - **There is no visible cut.** The first frame in 3D is identical to the frozen
   picture, and the last frame of the effect is clean video.
 - **The person is gone before the live video is back.** Moving the release or the
@@ -42,9 +44,10 @@ These rules hold the timeline together:
 
 The orbit changes sides with every trigger.
 
-The boundaries of the stages are constants in `DissolveEffect.cs`. The life of the
-ribbons is in `DissolveEffectRender.cs`, and the shape of the glitch envelope is
-in `DissolveEffect.UpdateGlitch`.
+The boundaries of the stages are constants in `DissolveEffect.cs`. The pace of the
+breakup is in `ReleasePhase` in `Common.hlsl`, the life of the ribbons is in
+`DissolveEffectRender.cs`, and the shape of the glitch envelope is in
+`DissolveEffect.UpdateGlitch`.
 
 ## Tuning
 

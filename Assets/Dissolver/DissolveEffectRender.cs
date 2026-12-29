@@ -337,7 +337,7 @@ public sealed partial class DissolveEffect
         cs.SetBuffer(kernel, "_RibbonNodes", _ribbonNodes);
         Dispatch(cs, kernel, RibbonCount, 1);
 
-        _simulatedPhase = 0;
+        _simulatedPhase = _readyPhase;
     }
 
     // The simulation runs on the phase instead of on time, so the shapes don't depend on
@@ -345,7 +345,7 @@ public sealed partial class DissolveEffect
     // the current phase, because leftovers of a fixed step would show up as judder.
     void AdvanceRibbons(float phase)
     {
-        var start = Mathf.Max(_simulatedPhase, SweepStart);
+        var start = _simulatedPhase;
         _simulatedPhase = phase;
         if (phase <= start) return;
 
@@ -393,19 +393,19 @@ public sealed partial class DissolveEffect
         _props.SetFloat("_OrbitWeight", orbit);
         _props.SetFloat("_BackdropLevel", Mathf.Lerp(1, 0.04f, Mathf.Sqrt(orbit)));
 
-        // Even the last ribbon to come loose is gone before the glitch has brought back
-        // the whole of the live video.
-        _props.SetVector("_RibbonLife", new Vector2(0.28f, 0.42f));
+        // Every ribbon is gone before the glitch has brought back the whole of the live
+        // video. The ones that come loose early need a long life, or the screen would be
+        // empty by the time the glitch sets in.
+        _props.SetVector("_RibbonLife", new Vector3(0.32f, 0.6f, 0.9f));
 
         Graphics.RenderPrimitives(GetRenderParams(_materials.backdrop),
                                   MeshTopology.Triangles, GridVertexCount);
-        if (_phase < SweepEnd)
+        if (_phase < GetStageEnd(SweepEnd))
             Graphics.RenderPrimitives(GetRenderParams(_materials.body),
                                       MeshTopology.Triangles, GridVertexCount, 2);
-        if (_phase > SweepStart)
-            Graphics.RenderPrimitivesIndexed(GetRenderParams(_materials.ribbon),
-                                             MeshTopology.Triangles, _ribbonIndices,
-                                             _ribbonIndices.count, 0, RibbonCount);
+        Graphics.RenderPrimitivesIndexed(GetRenderParams(_materials.ribbon),
+                                         MeshTopology.Triangles, _ribbonIndices,
+                                         _ribbonIndices.count, 0, RibbonCount);
     }
 
     RenderParams GetRenderParams(Material material) =>
@@ -427,7 +427,9 @@ public sealed partial class DissolveEffect
 
     // Shared shader parameters
 
-    Vector4 SweepVector => new Vector4(SweepStart, SweepEnd, 0.4f, _seed);
+    // The first release coincides with the first frame in 3D. Any earlier, and that frame
+    // would already have holes and ribbons in flight, which shows as a jump.
+    Vector4 SweepVector => new Vector4(_readyPhase, GetStageEnd(SweepEnd), 0.4f, _seed);
 
     void SetCommonParameters(ComputeShader cs)
     {

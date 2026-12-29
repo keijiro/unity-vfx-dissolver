@@ -8,7 +8,7 @@ HLSLINCLUDE
 
 TEXTURE2D(_FrameTex);
 StructuredBuffer<RibbonNode> _RibbonNodes;
-float2 _RibbonLife; // Shortest and longest life in phase units
+float3 _RibbonLife; // Shortest and longest life (xy), phase that ends every life (z)
 
 // Node position with a wave that travels down the ribbon like on a flag. The simulation
 // only provides the large curves.
@@ -58,9 +58,11 @@ void Vert(uint vertexID : SV_VertexID,
     // Width: petal outline, then a taper to nothing at the end of its life. Shrinking
     // instead of fading keeps the ribbons opaque, which needs no sorting. A ribbon only
     // exists from its release, when it takes over from the mesh under it.
-    float ribbonAge = max(_Phase - _RibbonNodes[first].release, 0);
+    float release = _RibbonNodes[first].release;
+    float ribbonAge = max(_Phase - release, 0);
     float outline = pow(saturate(sin(along * PI)), 0.7);
     float life = lerp(_RibbonLife.x, _RibbonLife.y, h.y);
+    life = clamp(_RibbonLife.z - release, 1e-3, life);
     float taper = smoothstep(0, 0.02, ribbonAge) * (1 - smoothstep(life * 0.5, life, ribbonAge));
     float width = node.width * outline * taper;
 
