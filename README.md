@@ -6,7 +6,7 @@ breaks the person in it into flowing ribbons.
 The screen normally shows the camera input as it is. On a trigger, the picture
 freezes into a 3D scene, the camera swings around to the side of the person, and
 the body peels off into ribbons that stream away. A glitch then brings back the
-live video. The whole sequence takes one or two quarter notes.
+live video. The whole sequence takes one, two, or four quarter notes.
 
 ## Requirements
 
@@ -34,7 +34,7 @@ To use your own video, place an MP4 file in `Assets/StreamingAssets`.
 | --- | --- |
 | Space key, **Dissolve** button | Trigger the effect |
 | **BPM** slider | Tempo, from 60 to 200 |
-| **1 beat** / **2 beats** dropdown | Length of the effect in quarter notes |
+| **1 beat** / **2 beats** / **4 beats** dropdown | Length of the effect in quarter notes |
 | Click on the picture | Show or hide the controls |
 
 To trigger the effect from a script, call `DissolveEffect.Trigger()`.

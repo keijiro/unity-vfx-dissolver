@@ -10,8 +10,8 @@ and narrow petals. They undulate and stream away, and the viewer should be left
 with the impression that the person turned into something organic, trailing in the
 wind, and vanished.
 
-The effect is made to be played in time with music. It lasts one or two quarter
-notes, which is half a second to a second at 120 BPM.
+The effect is made to be played in time with music. It lasts one, two, or four
+quarter notes, which is half a second to two seconds at 120 BPM.
 
 ## Timeline
 

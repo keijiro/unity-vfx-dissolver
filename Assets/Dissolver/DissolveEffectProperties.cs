@@ -12,7 +12,7 @@ public sealed partial class DissolveEffect
     public float Bpm { get; set; } = 120;
 
     // Length of the whole effect in quarter notes
-    [field:SerializeField, Range(1, 2)]
+    [field:SerializeField, Range(1, 4)]
     public int Beats { get; set; } = 2;
 
     // Reconstruction

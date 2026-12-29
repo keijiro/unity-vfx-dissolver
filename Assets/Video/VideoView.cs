@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -9,6 +10,9 @@ namespace VideoProcessing {
 public sealed class VideoView : MonoBehaviour
 {
     const float MobileReferenceDpi = 160;
+
+    // Lengths of the effect offered in the dropdown, in quarter notes
+    static readonly int[] LengthChoices = { 1, 2, 4 };
 
     readonly List<string> _sourceChoices = new();
     PanelRenderer _panelRenderer;
@@ -78,8 +82,13 @@ public sealed class VideoView : MonoBehaviour
         (_bpm, _beats) = (bpm, beats);
         if (_screen == null) return;
         _bpmSlider.SetValueWithoutNotify(_bpm);
-        _lengthDropdown.SetValueWithoutNotify(_lengthDropdown.choices[_beats - 1]);
+
+        // The inspector also accepts lengths that the dropdown doesn't offer. Setting the
+        // label rather than an index shows them all the same.
+        _lengthDropdown.SetValueWithoutNotify(GetLengthLabel(_beats));
     }
+
+    static string GetLengthLabel(int beats) => beats == 1 ? "1 beat" : $"{beats} beats";
 
     void OnScreenClick(ClickEvent evt)
     {
@@ -101,7 +110,7 @@ public sealed class VideoView : MonoBehaviour
         _triggerButton = root.Q<Button>("triggerButton");
         _bpmSlider = root.Q<SliderInt>("bpmSlider");
         _lengthDropdown = root.Q<DropdownField>("lengthDropdown");
-        _lengthDropdown.choices = new List<string> { "1 beat", "2 beats" };
+        _lengthDropdown.choices = LengthChoices.Select(GetLengthLabel).ToList();
 
         // The space key is the trigger shortcut. A focused button would also take it as
         // a click and trigger twice.
@@ -159,7 +168,7 @@ public sealed class VideoView : MonoBehaviour
 
     void OnLengthChanged(ChangeEvent<string> change)
     {
-        _beats = _lengthDropdown.index + 1;
+        _beats = LengthChoices[_lengthDropdown.index];
         TempoChanged?.Invoke(_bpm, _beats);
     }
 }

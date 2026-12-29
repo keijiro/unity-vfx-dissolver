@@ -130,9 +130,9 @@ public sealed partial class DissolveEffect : MonoBehaviour
         _state = State.Live;
     }
 
-    // The first inference after loading the model took 0.9 s on an M4 Max, as long as the
-    // whole effect, against about 15 ms from then on. An empty frame gets it out of the
-    // way. The first trigger discards the result.
+    // The first inference after loading the model took 0.9 s on an M4 Max, nearly two
+    // beats at 120 BPM, against about 15 ms from then on. An empty frame gets it out of
+    // the way. The first trigger discards the result.
     void WarmUp() => _warmedUp = _depthSubmitted = _estimator.Process(_frame);
 
     // The estimator doesn't announce the end of an inference, but Reset clears
