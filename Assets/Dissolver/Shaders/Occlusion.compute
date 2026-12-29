@@ -1,0 +1,113 @@
+// Estimates how much ambient light gets into the tangle of ribbons.
+//
+// Screen-space occlusion has little to work with here. The ribbons are thin, and most of
+// what surrounds them is off the screen or behind other ribbons. This treats them as a
+// cloud instead: it collects their area in a grid and looks around from every cell.
+
+#pragma kernel SplatDensity
+#pragma kernel ResolveDensity
+#pragma kernel GatherOcclusion
+
+#include "Ribbon.hlsl"
+
+// Precision of the areas in the integer buffer, in units of the squared size of the
+// subject. A cell overflows at 256. With the default settings, the fullest cell was seen
+// at 0.3, and all the ribbons together at 78.
+#define AREA_SCALE (1 << 24)
+
+SamplerState sampler_linear_clamp;
+
+StructuredBuffer<RibbonNode> _RibbonNodes;
+RWStructuredBuffer<uint> _AreaBuffer;
+Texture3D<float> _DensityTex;
+RWTexture3D<float> _DensityOut;
+RWTexture3D<float> _OcclusionOut;
+
+uint _RibbonCount;
+uint3 _GridSize;
+float _Occlusion;
+
+uint CellToIndex(uint3 cell)
+{
+    return (cell.z * _GridSize.y + cell.y) * _GridSize.x + cell.x;
+}
+
+// Distributes the area of each segment among the eight nearest cells, so that the shade
+// changes smoothly while the ribbons pass from cell to cell
+[numthreads(16, 1, 1)]
+void SplatDensity(uint3 id : SV_DispatchThreadID)
+{
+    uint ribbon = id.x;
+    if (ribbon >= _RibbonCount) return;
+
+    uint first = ribbon * RIBBON_NODE_COUNT;
+    float release = _RibbonNodes[first].release;
+    float4 h = GetRibbonRandom(ribbon);
+
+    float3 prev = GetNodePosition(_RibbonNodes[first], 0, h);
+    for (uint i = 1; i < RIBBON_NODE_COUNT; i++)
+    {
+        RibbonNode node = _RibbonNodes[first + i];
+        float3 p = GetNodePosition(node, i, h);
+        float area = GetNodeWidth(node, i, release, h) * 2 * distance(p, prev);
+        area *= AREA_SCALE / (_Subject.w * _Subject.w);
+        prev = p;
+
+        float3 q = (p - _ShadeOrigin) / _ShadeExtent * _GridSize - 0.5;
+        if (any(q < 0) || any(q >= _GridSize - 1.0)) continue;
+
+        uint3 cell = (uint3)q;
+        float3 t = q - cell;
+        for (uint corner = 0; corner < 8; corner++)
+        {
+            uint3 offset = uint3(corner & 1, (corner >> 1) & 1, corner >> 2);
+            float3 w = lerp(1 - t, t, offset);
+            InterlockedAdd(_AreaBuffer[CellToIndex(cell + offset)], (uint)(area * w.x * w.y * w.z));
+        }
+    }
+}
+
+// Converts the area into the extinction per unit of length, and clears the buffer for the
+// next frame. A flat strip covers half of its area on average over all directions.
+[numthreads(4, 4, 4)]
+void ResolveDensity(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= _GridSize)) return;
+    uint index = CellToIndex(id);
+    float area = _AreaBuffer[index] * (_Subject.w * _Subject.w / AREA_SCALE);
+    float3 cell = _ShadeExtent / _GridSize;
+    _DensityOut[id] = area * 0.5 / (cell.x * cell.y * cell.z);
+    _AreaBuffer[index] = 0;
+}
+
+float SampleDensity(float3 p)
+{
+    float3 uvw = (p - _ShadeOrigin) / _ShadeExtent;
+    float inside = all(uvw > 0) && all(uvw < 1);
+    return _DensityTex.SampleLevel(sampler_linear_clamp, uvw, 0) * inside;
+}
+
+// Averages the light from the eight diagonals. The rays start about one cell away, or
+// every ribbon would shade itself.
+[numthreads(4, 4, 4)]
+void GatherOcclusion(uint3 id : SV_DispatchThreadID)
+{
+    const uint Steps = 5;
+    const float Start = 0.04;
+    const float Range = 0.5;
+
+    if (any(id >= _GridSize)) return;
+    float3 origin = _ShadeOrigin + (id + 0.5) / _GridSize * _ShadeExtent;
+    float stride = Range / Steps * _Subject.w;
+
+    float light = 0;
+    for (uint corner = 0; corner < 8; corner++)
+    {
+        float3 dir = normalize(float3(corner & 1, (corner >> 1) & 1, corner >> 2) - 0.5);
+        float depth = 0;
+        for (uint i = 0; i < Steps; i++)
+            depth += SampleDensity(origin + dir * (Start * _Subject.w + stride * (i + 0.5)));
+        light += exp(-depth * stride * _Occlusion);
+    }
+    _OcclusionOut[id] = light / 8;
+}

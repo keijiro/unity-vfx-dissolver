@@ -16,6 +16,9 @@ phase, so it can be frozen at any point:
 Only move forward. The ribbon simulation has no way back, so an earlier phase needs
 a new trigger.
 
+To compare settings, change them while the effect stands still. The ribbons come out
+differently with every trigger, even with the same frame and the same random seed.
+
 Compare both test videos after a visual change. One shows a full figure far from the
 camera, and the other a close-up that the frame cuts off. Settings that suit one can
 easily fail on the other.
@@ -39,12 +42,14 @@ display and the test videos as input.
 | Trigger to the first frame in 3D | 33 – 50 ms |
 | First depth inference after loading the model | about 0.9 s, hidden by a warm-up |
 | Average frame time during the effect | 17 ms |
+| Occlusion volume and shadow map on the GPU, per frame | 0.24 – 0.40 ms |
 | Length of the effect at 120 BPM, two beats | 953 – 989 ms |
 | Length of the effect at 120 BPM, one beat | 486 – 492 ms |
 
 The lengths come out short because the measuring script stalled the frame of the
 trigger, and the phase counts from the start of that frame. The frame time is bound by
-the display, so it doesn't show the actual load, which hasn't been profiled.
+the display, so it doesn't show the actual load. Of that, only the occlusion volume and
+the shadow map have been measured, by running them 200 times in a row.
 
 Triggers on every beat, triggers every 70 ms, a looping video, and a change of the
 source during playback have also been tested.
@@ -52,8 +57,8 @@ source during playback have also been tested.
 ## Not verified
 
 - **Webcams.** All tests used video files.
-- **iOS devices.** The ribbon count and the resolution of the reconstruction are
-  tuned for a Mac and may be too heavy.
+- **iOS devices.** The ribbon count and the resolutions of the reconstruction, the
+  occlusion volume, and the shadow map are tuned for a Mac and may be too heavy.
 - **Standalone builds.** The project has only run in the Editor.
 
 ## Known limitations

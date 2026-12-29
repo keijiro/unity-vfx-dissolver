@@ -32,6 +32,16 @@ public sealed partial class DissolveEffect
     const int RibbonNodeStride = sizeof(float) * 12;
     const int GridVertexCount = 256 * 144 * 6;
 
+    // The wind mostly blows along the Z axis, where the ribbons need more room.
+    static readonly Vector3Int OcclusionGrid = new Vector3Int(64, 64, 128);
+    const int ShadowMapSize = 2048;
+
+    // Shortest and longest life of a ribbon, and the phase that ends every life. Every
+    // ribbon is gone before the glitch has brought back the whole of the live video. The
+    // ones that come loose early need a long life, or the screen would be empty by the
+    // time the glitch sets in.
+    static readonly Vector3 RibbonLife = new Vector3(0.32f, 0.6f, 0.9f);
+
     // Upper limit of a simulation step in phase units
     const float MaxStepLength = 1.0f / 100;
 
@@ -41,6 +51,9 @@ public sealed partial class DissolveEffect
     RenderTexture _frame;
     RenderTexture _surface;
     RenderTexture _backdrop;
+    RenderTexture _density;
+    RenderTexture _occlusionVolume;
+    RenderTexture _shadowMap;
     GraphicsBuffer _measurement;
     GraphicsBuffer _histogram;
     GraphicsBuffer _reference;
@@ -48,6 +61,8 @@ public sealed partial class DissolveEffect
     GraphicsBuffer _seeds;
     GraphicsBuffer _ribbonNodes;
     GraphicsBuffer _ribbonIndices;
+    GraphicsBuffer _ribbonAreas;
+    CommandBuffer _shadowCommands;
 
     // Center and size of the subject in world units
     Vector4 _subject = new Vector4(0, 0, 0, 1);
@@ -89,6 +104,17 @@ public sealed partial class DissolveEffect
             indices[i] = (ushort)(i / 6 * 2 + corners[i % 6]);
         _ribbonIndices = new GraphicsBuffer(GraphicsBuffer.Target.Index, indices.Length, sizeof(ushort));
         _ribbonIndices.SetData(indices);
+
+        var cellCount = OcclusionGrid.x * OcclusionGrid.y * OcclusionGrid.z;
+        _ribbonAreas = CreateBuffer(cellCount, sizeof(uint));
+        _ribbonAreas.SetData(new uint[cellCount]);
+        _density = CreateVolume("Dissolver Density");
+        _occlusionVolume = CreateVolume("Dissolver Occlusion");
+
+        _shadowMap = new RenderTexture(ShadowMapSize, ShadowMapSize, 32, RenderTextureFormat.Shadowmap)
+            { name = "Dissolver Shadow Map", filterMode = FilterMode.Bilinear };
+        _shadowMap.Create();
+        _shadowCommands = new CommandBuffer { name = "Dissolver Shadow Map" };
     }
 
     void ReleaseResources()
@@ -101,6 +127,9 @@ public sealed partial class DissolveEffect
         Destroy(_frame);
         Destroy(_surface);
         Destroy(_backdrop);
+        Destroy(_density);
+        Destroy(_occlusionVolume);
+        Destroy(_shadowMap);
         _measurement?.Dispose();
         _histogram?.Dispose();
         _reference?.Dispose();
@@ -108,6 +137,8 @@ public sealed partial class DissolveEffect
         _seeds?.Dispose();
         _ribbonNodes?.Dispose();
         _ribbonIndices?.Dispose();
+        _ribbonAreas?.Dispose();
+        _shadowCommands?.Dispose();
     }
 
     // Half floats are enough because the map holds offsets from the subject plane, which
@@ -118,6 +149,17 @@ public sealed partial class DissolveEffect
             { name = name, wrapMode = TextureWrapMode.Clamp };
         map.Create();
         return map;
+    }
+
+    static RenderTexture CreateVolume(string name)
+    {
+        var desc = GetMapDescriptor(OcclusionGrid.x, OcclusionGrid.y, RenderTextureFormat.RHalf);
+        desc.dimension = TextureDimension.Tex3D;
+        desc.volumeDepth = OcclusionGrid.z;
+        var volume = new RenderTexture(desc)
+            { name = name, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        volume.Create();
+        return volume;
     }
 
     static RenderTextureDescriptor GetMapDescriptor
@@ -364,6 +406,61 @@ public sealed partial class DissolveEffect
         }
     }
 
+    // Shading
+
+    // Box that contains the ribbons, stretching downwind along with them. The fastest ones
+    // get 1.4 times the wind in AdvectRibbons. The turbulence can still carry a few out of
+    // the box, but up to phase 0.8 that was at most 0.2% of the nodes in both test videos.
+    Bounds GetShadedBounds()
+    {
+        var bounds = new Bounds(_subject, Vector3.one * (_subject.w * 3));
+        var reach = Wind * (_subject.w * _phase * 1.4f);
+        bounds.Encapsulate(new Bounds(bounds.center + reach, bounds.size));
+        return bounds;
+    }
+
+    void UpdateOcclusion(Bounds bounds)
+    {
+        var cs = _occlusion;
+        SetCommonParameters(cs);
+        cs.SetFloat("_Phase", _phase);
+        cs.SetVector("_RibbonLife", RibbonLife);
+        cs.SetVector("_ShadeOrigin", bounds.min);
+        cs.SetVector("_ShadeExtent", bounds.size);
+        cs.SetInts("_GridSize", OcclusionGrid.x, OcclusionGrid.y, OcclusionGrid.z);
+
+        var kernel = cs.FindKernel("SplatDensity");
+        cs.SetInt("_RibbonCount", RibbonCount);
+        cs.SetBuffer(kernel, "_RibbonNodes", _ribbonNodes);
+        cs.SetBuffer(kernel, "_AreaBuffer", _ribbonAreas);
+        Dispatch(cs, kernel, RibbonCount, 1);
+
+        kernel = cs.FindKernel("ResolveDensity");
+        cs.SetBuffer(kernel, "_AreaBuffer", _ribbonAreas);
+        cs.SetTexture(kernel, "_DensityOut", _density);
+        Dispatch(cs, kernel, OcclusionGrid.x, OcclusionGrid.y, OcclusionGrid.z);
+
+        kernel = cs.FindKernel("GatherOcclusion");
+        cs.SetFloat("_Occlusion", Occlusion);
+        cs.SetTexture(kernel, "_DensityTex", _density);
+        cs.SetTexture(kernel, "_OcclusionOut", _occlusionVolume);
+        Dispatch(cs, kernel, OcclusionGrid.x, OcclusionGrid.y, OcclusionGrid.z);
+    }
+
+    // The shadows of URP would need a light in the scene that agrees with the key light in
+    // the shaders, and would fit the shadow map to the camera instead of to the ribbons.
+    void DrawShadowMap()
+    {
+        _shadowCommands.Clear();
+        _shadowCommands.SetRenderTarget(_shadowMap);
+        _shadowCommands.ClearRenderTarget(true, false, Color.clear);
+        _shadowCommands.DrawProcedural(_ribbonIndices, Matrix4x4.identity, _materials.ribbon,
+                                       _materials.ribbon.FindPass("Shadow"),
+                                       MeshTopology.Triangles, _ribbonIndices.count,
+                                       RibbonCount, _props);
+        Graphics.ExecuteCommandBuffer(_shadowCommands);
+    }
+
     // Drawing
 
     void Draw()
@@ -392,11 +489,16 @@ public sealed partial class DissolveEffect
         _props.SetBuffer("_RibbonNodes", _ribbonNodes);
         _props.SetFloat("_OrbitWeight", orbit);
         _props.SetFloat("_BackdropLevel", Mathf.Lerp(1, 0.04f, Mathf.Sqrt(orbit)));
+        _props.SetVector("_RibbonLife", RibbonLife);
 
-        // Every ribbon is gone before the glitch has brought back the whole of the live
-        // video. The ones that come loose early need a long life, or the screen would be
-        // empty by the time the glitch sets in.
-        _props.SetVector("_RibbonLife", new Vector3(0.32f, 0.6f, 0.9f));
+        var bounds = GetShadedBounds();
+        _props.SetVector("_ShadeOrigin", bounds.min);
+        _props.SetVector("_ShadeExtent", bounds.size);
+        UpdateOcclusion(bounds);
+        DrawShadowMap();
+        _props.SetTexture("_OcclusionTex", _occlusionVolume);
+        _props.SetTexture("_ShadowTex", _shadowMap);
+        _props.SetFloat("_Shadow", Shadow);
 
         Graphics.RenderPrimitives(GetRenderParams(_materials.backdrop),
                                   MeshTopology.Triangles, GridVertexCount);
@@ -448,11 +550,12 @@ public sealed partial class DissolveEffect
         _props.SetFloat("_Phase", _phase);
     }
 
-    static void Dispatch(ComputeShader cs, int kernel, int width, int height)
+    static void Dispatch(ComputeShader cs, int kernel, int width, int height, int depth = 1)
     {
-        cs.GetKernelThreadGroupSizes(kernel, out var x, out var y, out _);
+        cs.GetKernelThreadGroupSizes(kernel, out var x, out var y, out var z);
         cs.SetVector("_OutputSize", new Vector2(width, height));
-        cs.Dispatch(kernel, (width + (int)x - 1) / (int)x, (height + (int)y - 1) / (int)y, 1);
+        cs.Dispatch(kernel, (width + (int)x - 1) / (int)x, (height + (int)y - 1) / (int)y,
+                    (depth + (int)z - 1) / (int)z);
     }
 }
 

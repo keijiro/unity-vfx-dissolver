@@ -35,7 +35,7 @@ float4 Frag(float4 position : SV_Position,
     clip(min(alpha - 0.01, ReleasePhase(texCoord) - _Phase));
 
     float3 normal = SurfaceNormal(_SurfaceTex, sampler_LinearClamp, texCoord, back > 0.5);
-    float light = ShapeLight(normal);
+    float light = ShapeLight(normal, 1, 1);
 
     // Repeating the picture on the back shell would show a second face beside the first
     // one in a close-up. A coarse mip level leaves only its rough colors.

@@ -64,6 +64,8 @@ someone operates them.
 | Speed and direction of the stream | `Wind` |
 | Threads or petals | `RibbonWidth` |
 | Short scraps or long streamers | `RibbonLength` |
+| How clearly the ribbons stand out from each other | `Shadow` |
+| How dark the inside of the tangle gets | `Occlusion` |
 | How far the camera goes to the side | `OrbitAngle`, `OrbitPitch` |
 | A level orbit or a swoop | `OrbitDip`, `OrbitBank` |
 | How close the camera gets at first | `PushIn` |

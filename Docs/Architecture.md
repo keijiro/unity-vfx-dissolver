@@ -16,6 +16,8 @@ VideoView ──trigger,──────┤      └──frame + matte──�
                           │
                           ├──> Reconstruction.compute ──> surface map, backdrop
                           ├──> Ribbons.compute ─────────> ribbon nodes
+                          ├──> Occlusion.compute ───────> occlusion volume
+                          ├──> Shadow pass of Ribbon ───> shadow map
                           ├──> Passthrough / Backdrop / Body / Ribbon shaders
                           └──> GlitchController ──> GlitchFeature (URP)
 ```
@@ -87,6 +89,24 @@ freezes for a moment.
 The subject and the scene are each defined over the whole frame, including the
 places where the other one is visible. The matte is not baked in, so every reader
 has to cut out the silhouette with the alpha channel of the captured frame.
+
+## Lighting
+
+No light in the scene affects the effect. The shaders share a key light and an
+ambient level in `Common.hlsl`, which only add shape to the lighting that the video
+already contains.
+
+The ribbons block both of them, each in its own way:
+
+- **The key light** goes through a shadow map, which `DissolveEffect` draws with the
+  `Shadow` pass of `Ribbon.shader`. It shows which ribbon lies in front of which.
+- **The ambient light** goes through a volume from `Occlusion.compute`, which treats
+  the ribbons as a cloud. It darkens the inside of the tangle.
+
+Both are updated every frame and cover the same box, which stretches downwind along
+with the ribbons. Ribbons that still lie on the body take part from the beginning
+and stand in for it, so the body casts shadows without being drawn into either one.
+It doesn't receive any.
 
 ## Contracts between files
 

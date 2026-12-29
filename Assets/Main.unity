@@ -245,8 +245,11 @@ MonoBehaviour:
   <RibbonWidth>k__BackingField: 0.02
   <Wind>k__BackingField: {x: 0, y: 0.3, z: 5}
   <Turbulence>k__BackingField: 2.2
+  <Shadow>k__BackingField: 1
+  <Occlusion>k__BackingField: 1
   _reconstruction: {fileID: 7200000, guid: 87a3c0f8319984d4ba1d4aa1d6ae4289, type: 3}
   _ribbons: {fileID: 7200000, guid: ebf4c3b42fad049b682d9a99c2f7a4f6, type: 3}
+  _occlusion: {fileID: 7200000, guid: af8e7fd56a5014065bff7a379faa1f2c, type: 3}
   _passthroughShader: {fileID: 4800000, guid: 237256de1859147c0ae1d56b68f3fe19, type: 3}
   _backdropShader: {fileID: 4800000, guid: f15ee311e66574556ab6b6c3632cbc7e, type: 3}
   _bodyShader: {fileID: 4800000, guid: 06dcbb5d1b6224202ac7c391863a6cf7, type: 3}

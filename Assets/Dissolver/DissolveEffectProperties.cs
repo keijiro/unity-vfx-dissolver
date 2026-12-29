@@ -75,10 +75,19 @@ public sealed partial class DissolveEffect
     [field:SerializeField, Range(0, 10)]
     public float Turbulence { get; set; } = 2.2f;
 
+    // Shadows that the ribbons cast on each other
+    [field:SerializeField, Range(0, 1)]
+    public float Shadow { get; set; } = 1;
+
+    // Loss of ambient light inside the tangle. One follows from the area of the ribbons.
+    [field:SerializeField, Range(0, 2)]
+    public float Occlusion { get; set; } = 1;
+
     // References
 
     [SerializeField, HideInInspector] ComputeShader _reconstruction = null;
     [SerializeField, HideInInspector] ComputeShader _ribbons = null;
+    [SerializeField, HideInInspector] ComputeShader _occlusion = null;
     [SerializeField, HideInInspector] Shader _passthroughShader = null;
     [SerializeField, HideInInspector] Shader _backdropShader = null;
     [SerializeField, HideInInspector] Shader _bodyShader = null;

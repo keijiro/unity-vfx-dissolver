@@ -60,10 +60,12 @@ static const float3 KeyLight = normalize(float3(-0.35, 0.65, -0.7));
 
 // The video already contains its own lighting. This multiplier is about one on a surface
 // that faces the capture camera, and only adds the shape that the orbit has to reveal.
-float ShapeLight(float3 normal)
+// The arguments after the normal are the portions of the ambient light and the key light
+// that get through.
+float ShapeLight(float3 normal, float ambient, float key)
 {
     float wrap = dot(normal, KeyLight) * 0.5 + 0.5;
-    return 0.35 + 1.0 * wrap * wrap;
+    return 0.35 * ambient + 1.0 * key * wrap * wrap;
 }
 
 #endif
