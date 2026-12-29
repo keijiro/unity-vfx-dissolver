@@ -13,9 +13,11 @@ public sealed partial class DissolveEffect : MonoBehaviour
 {
     enum State { Live, Capturing, Running }
 
-    // Schedule in phase units, where the whole effect runs from 0 to 1. The camera move
-    // and the breakup have no start here, because both begin with the first frame in 3D.
+    // Schedule in phase units, where the whole effect runs from 0 to 1. A stage without a
+    // start begins with the first frame in 3D.
+    const float PushEnd = 0.25f;
     const float OrbitEnd = 0.55f;
+    const float ChaseStart = 0.3f;
     const float SweepEnd = 0.48f;
     const float GlitchStart = 0.8f;
 
@@ -161,6 +163,9 @@ public sealed partial class DissolveEffect : MonoBehaviour
     float GetFieldTangent() =>
         CaptureTan * Mathf.Max(1, FrameAspect / _camera.aspect);
 
+    // Three moves overlap. The camera closes in on the subject while the orbit gathers
+    // speed, swoops around it, and then goes after the ribbons. All of them start from
+    // zero, so the first frame in 3D still matches the video.
     void UpdateCamera()
     {
         _camera.fieldOfView = Mathf.Atan(GetFieldTangent()) * 2 * Mathf.Rad2Deg;
@@ -168,10 +173,25 @@ public sealed partial class DissolveEffect : MonoBehaviour
         var rest = new Vector3(0, 0, -CaptureDistance);
         var weight = GetOrbitWeight();
 
-        // The slow drift after the main move keeps the shot alive until the end.
+        // The orbit takes its time to get going, so this has to be the first visible move.
+        // It lets go as the orbit takes over, because the ribbons need the room.
+        var push = Mathf.SmoothStep(0, 1, GetProgress(_readyPhase, GetStageEnd(PushEnd)));
+        push *= PushIn * (1 - weight);
+
+        // The chase keeps accelerating until the glitch hides it. Easing out at the end
+        // would look like giving up on the ribbons.
+        var chase = GetProgress(Mathf.Max(ChaseStart, _readyPhase), 1);
+        chase *= chase;
+
+        // Zero at both ends of the orbit and one in the middle
+        var swing = 4 * weight * (1 - weight);
+
+        // The slow drift fills the lull between the orbit and the chase.
         var drift = _state == State.Running ? Mathf.Max(0, _phase - _readyPhase) * 12 : 0;
         var yaw = (OrbitAngle * weight + drift * weight) * _orbitSign;
-        var rotation = Quaternion.Euler(OrbitPitch * weight, yaw, 0);
+        var pitch = OrbitPitch * weight - OrbitDip * swing;
+        var bank = OrbitBank * (swing - chase) * _orbitSign;
+        var rotation = Quaternion.Euler(pitch, yaw, 0);
 
         // The offset from the subject turns with the camera. Shortening its lateral part
         // brings the subject to the center of the screen, and shortening the distance
@@ -180,10 +200,17 @@ public sealed partial class DissolveEffect : MonoBehaviour
         offset.x *= 1 - 0.8f * weight;
         offset.y *= 1 - 0.8f * weight;
         offset.z *= Mathf.Lerp(1, Mathf.Clamp(_subject.w / CloseUpSize, 0.5f, 1), weight);
+        offset *= 1 - push;
 
         // Aiming a little downwind leaves room for the ribbons.
-        var target = (Vector3)_subject + Wind.normalized * (_subject.w * 0.4f * weight);
+        var lead = 0.4f * weight + ChaseDistance * chase;
+        var target = (Vector3)_subject + Wind.normalized * (_subject.w * lead);
         var position = target + rotation * offset;
+
+        // Turning on the spot looks down the wind. Taking the angle back from the orbit
+        // instead would swing the camera upwind, away from the ribbons.
+        yaw -= ChaseTurn * chase * _orbitSign;
+        rotation = Quaternion.Euler(pitch, yaw, bank);
 
         _camera.transform.SetPositionAndRotation(position, rotation);
     }
@@ -192,10 +219,12 @@ public sealed partial class DissolveEffect : MonoBehaviour
     // schedule absorbs the latency of the inference without a jump.
     float GetOrbitWeight()
     {
-        if (_state != State.Running) return 0;
-        var t = Mathf.InverseLerp(_readyPhase, GetStageEnd(OrbitEnd), _phase);
+        var t = GetProgress(_readyPhase, GetStageEnd(OrbitEnd));
         return t * t * t * (t * (t * 6 - 15) + 10);
     }
+
+    float GetProgress(float start, float end) =>
+        _state == State.Running ? Mathf.InverseLerp(start, end, _phase) : 0;
 
     // Glitch
 

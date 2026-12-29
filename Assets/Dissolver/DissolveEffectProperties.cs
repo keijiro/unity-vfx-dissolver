@@ -37,6 +37,26 @@ public sealed partial class DissolveEffect
     [field:SerializeField, Range(-30, 30)]
     public float OrbitPitch { get; set; } = 8;
 
+    // Extra angles in the middle of the orbit: how far it dips below the final pitch, and
+    // how far it leans to the side. The chase leans the other way.
+    [field:SerializeField, Range(0, 30)]
+    public float OrbitDip { get; set; } = 16;
+
+    [field:SerializeField, Range(-30, 30)]
+    public float OrbitBank { get; set; } = 12;
+
+    // Portion of the distance to the subject that the opening move covers
+    [field:SerializeField, Range(0, 0.5f)]
+    public float PushIn { get; set; } = 0.25f;
+
+    // How far the camera follows the ribbons, relative to the size of the subject, and
+    // how far it turns after them
+    [field:SerializeField, Range(0, 3)]
+    public float ChaseDistance { get; set; } = 1.2f;
+
+    [field:SerializeField, Range(0, 60)]
+    public float ChaseTurn { get; set; } = 22;
+
     // Ribbons. The lengths are relative to the size of the subject, so that a full figure
     // and a close-up break into the same number of pieces.
 

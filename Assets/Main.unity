@@ -236,6 +236,11 @@ MonoBehaviour:
   <Roundness>k__BackingField: 0.75
   <OrbitAngle>k__BackingField: 70
   <OrbitPitch>k__BackingField: 8
+  <OrbitDip>k__BackingField: 16
+  <OrbitBank>k__BackingField: 12
+  <PushIn>k__BackingField: 0.25
+  <ChaseDistance>k__BackingField: 1.2
+  <ChaseTurn>k__BackingField: 22
   <RibbonLength>k__BackingField: 0.6
   <RibbonWidth>k__BackingField: 0.02
   <Wind>k__BackingField: {x: 0, y: 0.3, z: 5}

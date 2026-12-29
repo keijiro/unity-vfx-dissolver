@@ -22,9 +22,11 @@ sequence of separate steps would read as a slideshow.
 | Phase | Stage |
 | --- | --- |
 | 0 | The picture freezes on the captured frame, and the inference starts. |
-| Inference done – 0.55 | The camera orbits to the side. The backdrop loses its color and most of its light. |
+| Inference done – 0.25 | The camera closes in on the person. |
+| Inference done – 0.55 | The camera orbits to the side, dipping and banking on the way. The backdrop loses its color and most of its light. |
 | Inference done – 0.48 | The body comes loose, roughly from the head down. |
 | Inference done – 0.90 | The ribbons stream away. Each one lives for 0.32 to 0.60, but not beyond 0.90. |
+| 0.30 – 1.00 | The camera goes after the ribbons, faster and faster. |
 | 0.80 – 1.00 | The glitch swells and dies down. |
 | 0.83 – 0.94 | The live video returns slice by slice under the glitch. |
 
@@ -63,16 +65,20 @@ someone operates them.
 | Threads or petals | `RibbonWidth` |
 | Short scraps or long streamers | `RibbonLength` |
 | How far the camera goes to the side | `OrbitAngle`, `OrbitPitch` |
+| A level orbit or a swoop | `OrbitDip`, `OrbitBank` |
+| How close the camera gets at first | `PushIn` |
+| How far the camera follows the ribbons | `ChaseDistance`, `ChaseTurn` |
 | Flat or exaggerated depth | `Relief` |
 | Slim or bulky body seen from the side | `Roundness` |
 
 `Wind` is a direction in the captured scene, where +Z points away from the camera.
 After the orbit, that direction runs across the screen, which is why the default
 wind blows almost straight along it. The framing also shifts downwind to leave
-room for the ribbons.
+room for the ribbons, and the camera follows them in the same direction.
 
-Lengths, widths, and speeds are relative to the size of the person in the frame. A
-setting that works for a full figure therefore carries over to a close-up.
+Lengths, widths, speeds, and the chase are relative to the size of the person in
+the frame. A setting that works for a full figure therefore carries over to a
+close-up.
 
 ## Decisions
 
